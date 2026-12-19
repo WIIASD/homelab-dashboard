@@ -1,0 +1,20 @@
+services:
+  homelab-dashboard:
+    build: .
+    image: homelab-dashboard:latest
+    container_name: homelab-dashboard
+    restart: unless-stopped
+    ports:
+      - "7576:8000"
+    environment:
+      - NPM_BASE_URL=${NPM_BASE_URL}
+      - NPM_ENV_FILE=/run/secrets/npm.env
+      - NPM_VERIFY_SSL=${NPM_VERIFY_SSL:-true}
+      - NPM_CACHE_TTL_SECONDS=${NPM_CACHE_TTL_SECONDS:-60}
+      - GITHUB_ISSUES_REPO=${GITHUB_ISSUES_REPO}
+      - GITHUB_ENV_FILE=/run/secrets/github.env
+      - DATA_DIR=/data
+    volumes:
+      - ./data:/data
+      - ${NPM_ENV_PATH:-./npm.env}:/run/secrets/npm.env:ro
+      - ${GITHUB_ENV_PATH:-./github.env}:/run/secrets/github.env:ro

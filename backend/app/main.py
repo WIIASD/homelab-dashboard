@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.config import Settings, load_settings
+from app.db import MetadataStore
+from app.routers import health, issues, proxies
+from app.services.github_client import GitHubIssuesClient
+from app.services.npm_client import NpmClient
+
+
+def create_app(
+    settings: Settings | None = None,
+    npm_client: NpmClient | None = None,
+    github_client: GitHubIssuesClient | None = None,
+) -> FastAPI:
+    resolved_settings = settings or load_settings()
+
+    app = FastAPI(
+        title="Homelab Dashboard API",
+        version="0.1.0",
+        description="Searchable Nginx Proxy Manager directory and GitHub Issues action items.",
+    )
+    app.state.settings = resolved_settings
+    app.state.metadata_store = MetadataStore(resolved_settings.db_path)
+    app.state.npm_client = npm_client or NpmClient(resolved_settings)
+    app.state.github_client = github_client or GitHubIssuesClient(resolved_settings)
+
+    app.include_router(health.router, prefix="/api")
+    app.include_router(proxies.router, prefix="/api")
+    app.include_router(issues.router, prefix="/api")
+
+    static_dir: Path = resolved_settings.static_dir
+    index_file = static_dir / "index.html"
+    assets_dir = static_dir / "assets"
+
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    if index_file.is_file():
+        resolved_static = static_dir.resolve()
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str) -> FileResponse:
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not found")
+            if full_path:
+                candidate = (static_dir / full_path).resolve()
+                try:
+                    candidate.relative_to(resolved_static)
+                except ValueError as exc:
+                    raise HTTPException(status_code=404, detail="Not found") from exc
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
+            return FileResponse(str(index_file))
+
+    return app
+
+
+app = create_app()

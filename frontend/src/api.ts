@@ -1,0 +1,88 @@
+import type {
+  ActionItem,
+  ActionItemListResponse,
+  CreateActionItemPayload,
+  HealthResponse,
+  IssueLabel,
+  ProxyListResponse,
+  ProxyMetadataUpdate,
+  UpdateActionItemPayload,
+} from "./types";
+
+async function parseError(response: Response): Promise<string> {
+  try {
+    const data = await response.json();
+    if (typeof data?.detail === "string") return data.detail;
+    if (typeof data?.error === "string") return data.error;
+  } catch {
+    // ignore JSON parse errors
+  }
+  return `Request failed (${response.status})`;
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  const res = await fetch("/api/health");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchProxies(refresh = false): Promise<ProxyListResponse> {
+  const url = refresh ? "/api/proxies?refresh=true" : "/api/proxies";
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function updateProxyMetadata(
+  proxyId: number,
+  payload: ProxyMetadataUpdate,
+): Promise<void> {
+  const res = await fetch(`/api/proxies/${proxyId}/meta`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+}
+
+export async function fetchIssues(params: {
+  state: "open" | "closed" | "all";
+  label?: string;
+  q?: string;
+}): Promise<ActionItemListResponse> {
+  const search = new URLSearchParams({ state: params.state });
+  if (params.label) search.set("label", params.label);
+  if (params.q) search.set("q", params.q);
+  const res = await fetch(`/api/issues?${search.toString()}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchIssueLabels(): Promise<IssueLabel[]> {
+  const res = await fetch("/api/issues/labels");
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function createIssue(payload: CreateActionItemPayload): Promise<ActionItem> {
+  const res = await fetch("/api/issues", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function updateIssue(
+  number: number,
+  payload: UpdateActionItemPayload,
+): Promise<ActionItem> {
+  const res = await fetch(`/api/issues/${number}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}

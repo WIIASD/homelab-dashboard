@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ProxyMetadata(BaseModel):
+    proxy_id: int
+    pinned: bool = False
+    display_name: str | None = None
+    category: str | None = None
+    notes: str | None = None
+    updated_at: str | None = None
+
+
+class ProxyMetadataUpdate(BaseModel):
+    pinned: bool | None = None
+    display_name: str | None = None
+    category: str | None = None
+    notes: str | None = None
+
+
+class ProxyHost(BaseModel):
+    id: int
+    domain_names: list[str]
+    primary_url: str
+    forward_scheme: str
+    forward_host: str
+    forward_port: int
+    enabled: bool
+    ssl_enabled: bool
+    ssl_forced: bool
+    cert_name: str | None = None
+    cert_expires_on: str | None = None
+    cert_days_remaining: int | None = None
+    access_list_name: str | None = None
+    websocket_support: bool = False
+    online: bool | None = None
+    nginx_error: str | None = None
+    pinned: bool = False
+    display_name: str | None = None
+    category: str | None = None
+    notes: str | None = None
+
+
+class ProxyListResponse(BaseModel):
+    items: list[ProxyHost]
+    cached: bool = False
+    fetched_at: str | None = None
+    configured: bool
+    error: str | None = None
+
+
+class IssueLabel(BaseModel):
+    name: str
+    color: str
+    description: str | None = None
+
+
+class ActionItem(BaseModel):
+    number: int
+    title: str
+    body: str = ""
+    state: Literal["open", "closed"]
+    html_url: str
+    labels: list[IssueLabel] = Field(default_factory=list)
+    comments: int = 0
+    created_at: str
+    updated_at: str
+
+
+class ActionItemListResponse(BaseModel):
+    items: list[ActionItem]
+    configured: bool
+    repo: str | None = None
+    repo_url: str | None = None
+    error: str | None = None
+
+
+class CreateActionItemRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=256)
+    body: str = ""
+    labels: list[str] = Field(default_factory=list)
+
+
+class UpdateActionItemRequest(BaseModel):
+    state: Literal["open", "closed"] | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=256)
+    body: str | None = None
+    labels: list[str] | None = None
+
+
+class IntegrationStatus(BaseModel):
+    configured: bool
+    base_url: str | None = None
+    repo: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    npm: IntegrationStatus
+    github: IntegrationStatus
