@@ -68,6 +68,36 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
         return httpx.Response(404)
 
     async def gh_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/issues/7"):
+            return httpx.Response(
+                200,
+                json={
+                    "number": 7,
+                    "title": "Fix restarting container",
+                    "body": "- [ ] Check logs",
+                    "state": "open",
+                    "html_url": "https://github.com/owner/ops/issues/7",
+                    "user": {"login": "owner"},
+                    "labels": [{"name": "area:docker", "color": "0075ca"}],
+                    "comments": 1,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+            )
+        if request.method == "GET" and request.url.path.endswith("/issues/7/comments"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 1,
+                        "user": {"login": "owner"},
+                        "body": "Looking into it",
+                        "html_url": "https://github.com/owner/ops/issues/7#issuecomment-1",
+                        "created_at": "2026-01-01T02:00:00Z",
+                        "updated_at": "2026-01-01T02:00:00Z",
+                    }
+                ],
+            )
         if request.method == "GET" and request.url.path.endswith("/issues"):
             return httpx.Response(
                 200,
@@ -155,6 +185,18 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
             )
         if request.url.path == "/api2/json/nodes/pve1/status":
             return httpx.Response(200, json={"data": {"pveversion": "pve-manager/8.1.4"}})
+        if request.url.path == "/api2/json/nodes/pve1/storage":
+            return httpx.Response(200, json={"data": []})
+        if request.url.path == "/api2/json/nodes/pve1/network":
+            return httpx.Response(200, json={"data": []})
+        if request.url.path == "/api2/json/nodes/pve1/disks/list":
+            return httpx.Response(200, json={"data": []})
+        if request.url.path == "/api2/json/nodes/pve1/qemu/100/config":
+            return httpx.Response(200, json={"data": {"bios": "ovmf", "cores": 4}})
+        if request.url.path == "/api2/json/nodes/pve1/qemu/100/status/current":
+            return httpx.Response(200, json={"data": {"pid": 42, "qmpstatus": "running"}})
+        if request.url.path == "/api2/json/nodes/pve1/qemu/100/snapshot":
+            return httpx.Response(200, json={"data": [{"name": "current"}]})
         return httpx.Response(404)
 
     async def port_handler(request: httpx.Request) -> httpx.Response:
@@ -247,6 +289,20 @@ def test_proxmox_and_portainer_endpoints(tmp_path: Path) -> None:
 
     bad = client.get("/api/portainer/containers/bad$id/logs")
     assert bad.status_code == 400
+
+    pve_node = client.get("/api/proxmox/nodes/pve1")
+    assert pve_node.status_code == 200
+    assert pve_node.json()["node"]["node"] == "pve1"
+
+    pve_vm = client.get("/api/proxmox/nodes/pve1/qemu/100")
+    assert pve_vm.status_code == 200
+    assert pve_vm.json()["bios"] == "ovmf"
+    assert pve_vm.json()["snapshots"] == []
+
+    issue_detail = client.get("/api/issues/7")
+    assert issue_detail.status_code == 200
+    assert issue_detail.json()["item"]["author"] == "owner"
+    assert len(issue_detail.json()["comments"]) == 1
 
 
 def test_issues_crud_and_degraded_mode(tmp_path: Path) -> None:

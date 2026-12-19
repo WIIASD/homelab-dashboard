@@ -142,6 +142,30 @@ def make_github_handler(state: MockState):
             return json.loads(raw.decode("utf-8"))
 
         def do_GET(self) -> None:
+            if self.path == "/repos/test/ops/issues/1":
+                self._send_json(
+                    200,
+                    {
+                        **state.issues[0],
+                        "user": {"login": "tester"},
+                    },
+                )
+                return
+            if self.path.startswith("/repos/test/ops/issues/1/comments"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "id": 10,
+                            "user": {"login": "reviewer"},
+                            "body": "Looks good!",
+                            "html_url": "https://github.com/test/ops/issues/1#issuecomment-10",
+                            "created_at": "2026-01-01T01:00:00Z",
+                            "updated_at": "2026-01-01T01:00:00Z",
+                        }
+                    ],
+                )
+                return
             if self.path.startswith("/repos/test/ops/issues"):
                 if "state=closed" in self.path:
                     filtered = [i for i in state.issues if i["state"] == "closed"]
@@ -247,12 +271,90 @@ def make_proxmox_handler():
                     200,
                     {
                         "data": {
+                            "kversion": "Linux 6.5.11-8-pve",
                             "cpuinfo": {"model": "Mock Ryzen", "cores": 8, "cpus": 16},
                             "swap": {"used": 0, "total": 8 * 1024**3},
                             "loadavg": ["0.25", "0.20", "0.15"],
                             "pveversion": "pve-manager/8.1.4",
                         }
                     },
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/storage":
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "storage": "local-lvm",
+                                "type": "lvmthin",
+                                "content": "images,rootdir",
+                                "active": 1,
+                                "enabled": 1,
+                                "used": 10,
+                                "avail": 90,
+                                "total": 100,
+                            }
+                        ]
+                    },
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/network":
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "iface": "vmbr0",
+                                "type": "bridge",
+                                "active": 1,
+                                "autostart": 1,
+                                "cidr": "10.0.0.2/24",
+                            }
+                        ]
+                    },
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/disks/list":
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "devpath": "/dev/nvme0n1",
+                                "model": "Mock NVMe",
+                                "type": "nvme",
+                                "size": 250,
+                                "health": "PASSED",
+                            }
+                        ]
+                    },
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/qemu/100/status/current":
+                self._send_json(
+                    200,
+                    {"data": {"pid": 1010, "qmpstatus": "running", "running-qemu": "8.1.5"}},
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/qemu/100/config":
+                self._send_json(
+                    200,
+                    {
+                        "data": {
+                            "bios": "ovmf",
+                            "cores": 8,
+                            "memory": "16384",
+                            "scsi0": "local-lvm:vm-100-disk-0,size=200G",
+                            "net0": "virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0",
+                        }
+                    },
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/qemu/100/snapshot":
+                self._send_json(
+                    200,
+                    {"data": [{"name": "current", "description": "You are here!"}]},
                 )
                 return
             self._send_json(404, {"data": None})
@@ -394,7 +496,14 @@ def run_assertions(base_url: str, state: MockState) -> None:
     _, closed_list = http_json(f"{base_url}/api/issues?state=closed")
     assert any(i["number"] == new_num for i in closed_list["items"])
 
-    # Proxmox overview
+    # Issue detail & comments
+    code, detail = http_json(f"{base_url}/api/issues/1")
+    assert code == 200
+    assert detail["item"]["author"] == "tester"
+    assert len(detail["comments"]) == 1
+    assert detail["comments"][0]["author"] == "reviewer"
+
+    # Proxmox overview & details
     code, pve = http_json(f"{base_url}/api/proxmox/overview")
     assert code == 200
     assert pve["error"] is None
@@ -402,12 +511,25 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert pve["nodes"][0]["cpu_percent"] == 8.0
     assert pve["guests"][0]["name"] == "main-server"
 
-    # Portainer containers & logs
+    code, node_detail = http_json(f"{base_url}/api/proxmox/nodes/pve1")
+    assert code == 200
+    assert node_detail["storage"][0]["storage"] == "local-lvm"
+    assert node_detail["networks"][0]["iface"] == "vmbr0"
+    assert node_detail["disks"][0]["health"] == "PASSED"
+
+    code, vm_detail = http_json(f"{base_url}/api/proxmox/nodes/pve1/qemu/100")
+    assert code == 200
+    assert vm_detail["bios"] == "ovmf"
+    assert vm_detail["disks"][0]["key"] == "scsi0"
+    assert vm_detail["snapshots"] == []
+
+    # Portainer containers, per-container URL & logs
     code, ctrs = http_json(f"{base_url}/api/portainer/containers")
     assert code == 200
     assert ctrs["error"] is None
     assert ctrs["summary"]["running"] == 1
     cid = ctrs["items"][0]["id"]
+    assert f"/#!/2/docker/containers/{cid}" in (ctrs["items"][0]["portainer_url"] or "")
 
     code, logs = http_json(f"{base_url}/api/portainer/containers/{cid}/logs?tail=50")
     assert code == 200

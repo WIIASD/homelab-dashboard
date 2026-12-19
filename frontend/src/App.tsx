@@ -1,25 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Box, Cpu, ExternalLink, Globe, RefreshCw, Server, Star } from "lucide-react";
+import { Box, CheckSquare, Cpu, ExternalLink, Globe, RefreshCw, Server, Star } from "lucide-react";
 import {
-  createIssue,
   fetchHealth,
   fetchIssueLabels,
   fetchIssues,
   fetchPortainerContainers,
   fetchProxmoxOverview,
   fetchProxies,
-  updateIssue,
   updateProxyMetadata,
 } from "./api";
-import { ActionItemsPanel } from "./components/ActionItemsPanel";
+import { ActionItemsPage } from "./components/ActionItemsPage";
 import { PortainerContainersPage } from "./components/PortainerContainersPage";
-import { ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
+import { ProxmoxSelection, ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
 import { ProxyDirectory } from "./components/ProxyDirectory";
 import { SearchBar } from "./components/SearchBar";
 import type {
   ActionItem,
   ContainerSummary,
-  CreateActionItemPayload,
   HealthResponse,
   IssueLabel,
   PortainerContainer,
@@ -29,19 +26,51 @@ import type {
   ProxyMetadataUpdate,
 } from "./types";
 
-type ActiveTab = "services" | "server" | "containers";
+type ActiveTab = "proxies" | "actions" | "server" | "containers";
 
-function tabFromHash(): ActiveTab {
-  const hash = window.location.hash;
-  if (hash === "#/server") return "server";
-  if (hash === "#/containers") return "containers";
-  return "services";
+interface RouteState {
+  tab: ActiveTab;
+  issueNumber: number | null;
+  proxmoxSelection: ProxmoxSelection;
 }
 
-function hashForTab(tab: ActiveTab): string {
-  if (tab === "server") return "#/server";
-  if (tab === "containers") return "#/containers";
-  return "#/";
+function parseHash(): RouteState {
+  const hash = window.location.hash || "#/";
+  if (hash === "#/containers") {
+    return { tab: "containers", issueNumber: null, proxmoxSelection: null };
+  }
+  const issueMatch = hash.match(/^#\/actions\/(\d+)$/);
+  if (issueMatch) {
+    return { tab: "actions", issueNumber: Number(issueMatch[1]), proxmoxSelection: null };
+  }
+  if (hash === "#/actions") {
+    return { tab: "actions", issueNumber: null, proxmoxSelection: null };
+  }
+  const nodeMatch = hash.match(/^#\/server\/node\/([^/]+)$/);
+  if (nodeMatch) {
+    return {
+      tab: "server",
+      issueNumber: null,
+      proxmoxSelection: { kind: "node", node: decodeURIComponent(nodeMatch[1]) },
+    };
+  }
+  const guestMatch = hash.match(/^#\/server\/(qemu|lxc)\/([^/]+)\/(\d+)$/);
+  if (guestMatch) {
+    return {
+      tab: "server",
+      issueNumber: null,
+      proxmoxSelection: {
+        kind: "guest",
+        guestType: guestMatch[1] as "qemu" | "lxc",
+        node: decodeURIComponent(guestMatch[2]),
+        vmid: Number(guestMatch[3]),
+      },
+    };
+  }
+  if (hash === "#/server") {
+    return { tab: "server", issueNumber: null, proxmoxSelection: null };
+  }
+  return { tab: "proxies", issueNumber: null, proxmoxSelection: null };
 }
 
 function StatusPill({
@@ -80,7 +109,7 @@ function StatusPill({
 const EMPTY_SUMMARY: ContainerSummary = { total: 0, running: 0, attention: 0, stopped: 0 };
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() => tabFromHash());
+  const [route, setRoute] = useState<RouteState>(() => parseHash());
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
   const [proxies, setProxies] = useState<ProxyHost[]>([]);
@@ -97,6 +126,7 @@ export function App() {
   const [issuesRepo, setIssuesRepo] = useState<string | null>(null);
   const [issuesRepoUrl, setIssuesRepoUrl] = useState<string | null>(null);
   const [issuesError, setIssuesError] = useState<string | null>(null);
+  const [openIssueCount, setOpenIssueCount] = useState<number>(0);
 
   const [pveNodes, setPveNodes] = useState<ProxmoxNode[]>([]);
   const [pveGuests, setPveGuests] = useState<ProxmoxGuest[]>([]);
@@ -121,19 +151,14 @@ export function App() {
   const [issueLabel, setIssueLabel] = useState<string | null>(null);
   const [issueQuery, setIssueQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const [draftIssue, setDraftIssue] = useState<{
-    title: string;
-    body: string;
-    labels: string[];
-  } | null>(null);
 
-  const navigateTab = useCallback((tab: ActiveTab) => {
-    setActiveTab(tab);
-    window.location.hash = hashForTab(tab);
+  const navigate = useCallback((hash: string) => {
+    window.location.hash = hash;
+    setRoute(parseHash());
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => setActiveTab(tabFromHash());
+    const onHashChange = () => setRoute(parseHash());
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
@@ -165,6 +190,9 @@ export function App() {
       setIssuesRepo(data.repo);
       setIssuesRepoUrl(data.repo_url);
       setIssuesError(data.error);
+      if (issueState === "open" && !issueLabel && !issueQuery) {
+        setOpenIssueCount(data.items.length);
+      }
     } catch (err) {
       setIssuesError(err instanceof Error ? err.message : "Failed to load action items");
     } finally {
@@ -222,12 +250,12 @@ export function App() {
   }, [loadIssues]);
 
   useEffect(() => {
-    if (activeTab !== "server" || !pveAutoRefresh) return;
+    if (route.tab !== "server" || route.proxmoxSelection !== null || !pveAutoRefresh) return;
     const id = window.setInterval(() => {
       loadProxmox(true);
     }, 15000);
     return () => window.clearInterval(id);
-  }, [activeTab, pveAutoRefresh, loadProxmox]);
+  }, [route.tab, route.proxmoxSelection, pveAutoRefresh, loadProxmox]);
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
@@ -246,44 +274,20 @@ export function App() {
     await loadProxies(false);
   };
 
-  const handleCreateIssue = async (payload: CreateActionItemPayload) => {
-    await createIssue(payload);
-    await loadIssues();
+  const handleSelectIssue = (number: number | null) => {
+    navigate(number === null ? "#/actions" : `#/actions/${number}`);
   };
 
-  const handleToggleIssueState = async (item: ActionItem) => {
-    const nextState = item.state === "open" ? "closed" : "open";
-    await updateIssue(item.number, { state: nextState });
-    await loadIssues();
-  };
-
-  const handleQuickProxyTask = (proxy: ProxyHost) => {
-    const domain = proxy.domain_names[0] || `proxy-${proxy.id}`;
-    const target = `${proxy.forward_scheme}://${proxy.forward_host}:${proxy.forward_port}`;
-    setDraftIssue({
-      title: `[${domain}] `,
-      body: `Service: ${proxy.display_name || domain}\nURL: ${proxy.primary_url}\nTarget: ${target}\n\n`,
-      labels: [],
-    });
-    navigateTab("services");
-  };
-
-  const handleQuickGuestTask = (guest: ProxmoxGuest) => {
-    setDraftIssue({
-      title: `[${guest.name}] `,
-      body: `Proxmox ${guest.type.toUpperCase()} ${guest.vmid} on ${guest.node}\nStatus: ${guest.status}\nCPU: ${guest.cpu_percent.toFixed(1)}% (${guest.maxcpu} vCPU)\nMemory: ${guest.mem_percent.toFixed(1)}%\n\n`,
-      labels: [],
-    });
-    navigateTab("services");
-  };
-
-  const handleQuickContainerTask = (container: PortainerContainer) => {
-    setDraftIssue({
-      title: `[${container.name}] `,
-      body: `Container: ${container.name} (${container.short_id})\nImage: ${container.image}\nStatus: ${container.status}\nStack: ${container.stack ?? "standalone"}\n\n`,
-      labels: container.needs_attention ? ["area:docker"] : [],
-    });
-    navigateTab("services");
+  const handleSelectProxmox = (selection: ProxmoxSelection) => {
+    if (!selection) {
+      navigate("#/server");
+    } else if (selection.kind === "node") {
+      navigate(`#/server/node/${encodeURIComponent(selection.node)}`);
+    } else {
+      navigate(
+        `#/server/${selection.guestType}/${encodeURIComponent(selection.node)}/${selection.vmid}`,
+      );
+    }
   };
 
   const pinnedProxies = useMemo(() => proxies.filter((p) => p.pinned), [proxies]);
@@ -310,7 +314,7 @@ export function App() {
             </div>
           </div>
 
-          {activeTab === "services" && (
+          {route.tab === "proxies" && (
             <SearchBar value={searchQuery} onChange={setSearchQuery} />
           )}
 
@@ -319,22 +323,22 @@ export function App() {
               <StatusPill
                 label="NPM"
                 ok={Boolean(health?.npm.configured && !proxiesError)}
-                onClick={() => navigateTab("services")}
+                onClick={() => navigate("#/")}
               />
               <StatusPill
                 label="GitHub"
                 ok={Boolean(health?.github.configured && !issuesError)}
-                onClick={() => navigateTab("services")}
+                onClick={() => navigate("#/actions")}
               />
               <StatusPill
                 label="Proxmox"
                 ok={Boolean(health?.proxmox.configured && !pveError)}
-                onClick={() => navigateTab("server")}
+                onClick={() => navigate("#/server")}
               />
               <StatusPill
                 label="Portainer"
                 ok={Boolean(health?.portainer.configured && !containersError)}
-                onClick={() => navigateTab("containers")}
+                onClick={() => navigate("#/containers")}
               />
             </div>
             <button
@@ -353,22 +357,40 @@ export function App() {
         <nav aria-label="Dashboard sections" className="mx-auto flex max-w-7xl gap-1 px-4 sm:px-6">
           <button
             type="button"
-            onClick={() => navigateTab("services")}
+            onClick={() => navigate("#/")}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
-              activeTab === "services"
+              route.tab === "proxies"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <Globe className="h-3.5 w-3.5" />
-            Services & Tasks
+            Proxies
           </button>
 
           <button
             type="button"
-            onClick={() => navigateTab("server")}
+            onClick={() => navigate("#/actions")}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
-              activeTab === "server"
+              route.tab === "actions"
+                ? "border-indigo-500 text-indigo-200"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            Action Items
+            {openIssueCount > 0 && (
+              <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                {openIssueCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate("#/server")}
+            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+              route.tab === "server"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
@@ -379,9 +401,9 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => navigateTab("containers")}
+            onClick={() => navigate("#/containers")}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
-              activeTab === "containers"
+              route.tab === "containers"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
@@ -406,7 +428,7 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {activeTab === "services" && (
+        {route.tab === "proxies" && (
           <>
             {pinnedProxies.length > 0 && (
               <section aria-label="Pinned services" className="space-y-2">
@@ -436,47 +458,49 @@ export function App() {
               </section>
             )}
 
-            <div className="grid gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-8">
-                <ProxyDirectory
-                  proxies={proxies}
-                  loading={proxiesLoading}
-                  configured={proxiesConfigured}
-                  error={proxiesError}
-                  searchQuery={searchQuery}
-                  cached={proxiesCached}
-                  fetchedAt={proxiesFetchedAt}
-                  onUpdateMeta={handleUpdateProxyMeta}
-                  onQuickTask={handleQuickProxyTask}
-                />
-              </div>
-
-              <div className="lg:col-span-4">
-                <ActionItemsPanel
-                  items={issues}
-                  labels={labels}
-                  loading={issuesLoading}
-                  configured={issuesConfigured}
-                  repo={issuesRepo}
-                  repoUrl={issuesRepoUrl}
-                  error={issuesError}
-                  stateFilter={issueState}
-                  selectedLabel={issueLabel}
-                  issueQuery={issueQuery}
-                  draft={draftIssue}
-                  onStateFilterChange={setIssueState}
-                  onLabelFilterChange={setIssueLabel}
-                  onIssueQueryChange={setIssueQuery}
-                  onClearDraft={() => setDraftIssue(null)}
-                  onCreateIssue={handleCreateIssue}
-                  onToggleState={handleToggleIssueState}
-                />
-              </div>
-            </div>
+            <ProxyDirectory
+              proxies={proxies}
+              loading={proxiesLoading}
+              configured={proxiesConfigured}
+              error={proxiesError}
+              searchQuery={searchQuery}
+              cached={proxiesCached}
+              fetchedAt={proxiesFetchedAt}
+              onUpdateMeta={handleUpdateProxyMeta}
+            />
           </>
         )}
 
-        {activeTab === "server" && (
+        {route.tab === "actions" && (
+          <ActionItemsPage
+            items={issues}
+            labels={labels}
+            loading={issuesLoading}
+            configured={issuesConfigured}
+            repo={issuesRepo}
+            repoUrl={issuesRepoUrl}
+            error={issuesError}
+            stateFilter={issueState}
+            selectedLabel={issueLabel}
+            issueQuery={issueQuery}
+            selectedIssueNumber={route.issueNumber}
+            refreshing={refreshing}
+            onStateFilterChange={setIssueState}
+            onLabelFilterChange={setIssueLabel}
+            onIssueQueryChange={setIssueQuery}
+            onSelectIssue={handleSelectIssue}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await Promise.all([
+                loadIssues(),
+                fetchIssueLabels().then(setLabels).catch(() => {}),
+              ]);
+              setRefreshing(false);
+            }}
+          />
+        )}
+
+        {route.tab === "server" && (
           <ProxmoxStatusPage
             nodes={pveNodes}
             guests={pveGuests}
@@ -488,17 +512,18 @@ export function App() {
             fetchedAt={pveFetchedAt}
             autoRefresh={pveAutoRefresh}
             refreshing={refreshing}
+            selection={route.proxmoxSelection}
+            onSelect={handleSelectProxmox}
             onToggleAutoRefresh={() => setPveAutoRefresh((v) => !v)}
             onRefresh={async () => {
               setRefreshing(true);
               await loadProxmox(true);
               setRefreshing(false);
             }}
-            onQuickTask={handleQuickGuestTask}
           />
         )}
 
-        {activeTab === "containers" && (
+        {route.tab === "containers" && (
           <PortainerContainersPage
             containers={containers}
             summary={containerSummary}
@@ -513,7 +538,6 @@ export function App() {
               await loadContainers();
               setRefreshing(false);
             }}
-            onQuickTask={handleQuickContainerTask}
           />
         )}
       </main>

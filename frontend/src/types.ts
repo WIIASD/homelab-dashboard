@@ -63,10 +63,27 @@ export interface ActionItem {
   body: string;
   state: "open" | "closed";
   html_url: string;
+  author?: string | null;
   labels: IssueLabel[];
   comments: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface IssueComment {
+  id: number;
+  author: string;
+  body: string;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActionItemDetailResponse {
+  item: ActionItem;
+  comments: IssueComment[];
+  repo: string | null;
+  repo_url: string | null;
 }
 
 export interface ActionItemListResponse {
@@ -75,19 +92,6 @@ export interface ActionItemListResponse {
   repo: string | null;
   repo_url: string | null;
   error: string | null;
-}
-
-export interface CreateActionItemPayload {
-  title: string;
-  body: string;
-  labels: string[];
-}
-
-export interface UpdateActionItemPayload {
-  state?: "open" | "closed";
-  title?: string;
-  body?: string;
-  labels?: string[];
 }
 
 export interface ProxmoxNode {
@@ -108,6 +112,7 @@ export interface ProxmoxNode {
   uptime: number;
   loadavg: string[];
   pve_version: string | null;
+  web_url?: string | null;
 }
 
 export interface ProxmoxGuest {
@@ -129,6 +134,7 @@ export interface ProxmoxGuest {
   netout: number;
   diskread: number;
   diskwrite: number;
+  web_url?: string | null;
 }
 
 export interface ProxmoxOverviewResponse {
@@ -139,6 +145,96 @@ export interface ProxmoxOverviewResponse {
   fetched_at: string | null;
   configured: boolean;
   error: string | null;
+}
+
+export interface ProxmoxStoragePool {
+  storage: string;
+  type: string;
+  content: string[];
+  active: boolean;
+  enabled: boolean;
+  used: number;
+  avail: number;
+  total: number;
+  used_percent: number;
+}
+
+export interface ProxmoxNetworkInterface {
+  iface: string;
+  type: string;
+  active: boolean;
+  autostart: boolean;
+  cidr: string | null;
+  address: string | null;
+  gateway: string | null;
+  bridge_ports: string | null;
+  comments: string | null;
+}
+
+export interface ProxmoxPhysicalDisk {
+  devpath: string;
+  model: string | null;
+  type: string;
+  size: number;
+  health: string | null;
+  serial: string | null;
+  wearout: string | null;
+  used: string | null;
+}
+
+export interface ProxmoxNodeDetailResponse {
+  node: ProxmoxNode;
+  kernel_version: string | null;
+  cpu_sockets: number | null;
+  cpu_mhz: string | null;
+  storage: ProxmoxStoragePool[];
+  networks: ProxmoxNetworkInterface[];
+  disks: ProxmoxPhysicalDisk[];
+  web_url: string | null;
+  fetched_at: string;
+}
+
+export interface ProxmoxConfigDevice {
+  key: string;
+  value: string;
+}
+
+export interface ProxmoxSnapshot {
+  name: string;
+  description: string | null;
+  snaptime: number | null;
+  vmstate: boolean;
+}
+
+export interface ProxmoxGuestDetailResponse {
+  guest: ProxmoxGuest;
+  pid: number | null;
+  qmpstatus: string | null;
+  running_machine: string | null;
+  running_qemu: string | null;
+  freemem: number | null;
+  balloon: number | null;
+  bios: string | null;
+  machine: string | null;
+  cpu_type: string | null;
+  sockets: number | null;
+  cores: number | null;
+  memory_mb: number | null;
+  ostype: string | null;
+  boot_order: string | null;
+  onboot: boolean;
+  startup: string | null;
+  scsihw: string | null;
+  numa: boolean;
+  agent: string | null;
+  description: string | null;
+  tags: string[];
+  disks: ProxmoxConfigDevice[];
+  networks: ProxmoxConfigDevice[];
+  passthrough: ProxmoxConfigDevice[];
+  snapshots: ProxmoxSnapshot[];
+  web_url: string | null;
+  fetched_at: string;
 }
 
 export interface ContainerPort {
@@ -159,6 +255,7 @@ export interface PortainerContainer {
   stack: string | null;
   created_at: string | null;
   ports: ContainerPort[];
+  portainer_url?: string | null;
 }
 
 export interface ContainerSummary {

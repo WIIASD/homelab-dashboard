@@ -57,7 +57,9 @@ def _parse_ports(raw_ports: Any) -> list[ContainerPort]:
     return ports
 
 
-def _normalize_container(raw: dict[str, Any]) -> PortainerContainer:
+def _normalize_container(
+    raw: dict[str, Any], endpoint_id: int | None = None, web_url: str | None = None
+) -> PortainerContainer:
     full_id = str(raw.get("Id") or "")
     names = raw.get("Names") or []
     name = str(names[0]).lstrip("/") if names else full_id[:12]
@@ -74,6 +76,12 @@ def _normalize_container(raw: dict[str, Any]) -> PortainerContainer:
     if isinstance(created_raw, (int, float)) and created_raw > 0:
         created_at = datetime.fromtimestamp(created_raw, tz=timezone.utc).isoformat()
 
+    portainer_url = (
+        f"{web_url.rstrip('/')}/#!/{endpoint_id}/docker/containers/{full_id}"
+        if web_url and endpoint_id is not None and full_id
+        else None
+    )
+
     return PortainerContainer(
         id=full_id,
         short_id=full_id[:12],
@@ -86,6 +94,7 @@ def _normalize_container(raw: dict[str, Any]) -> PortainerContainer:
         stack=str(stack) if stack else None,
         created_at=created_at,
         ports=_parse_ports(raw.get("Ports")),
+        portainer_url=portainer_url,
     )
 
 
@@ -229,7 +238,11 @@ class PortainerClient:
         if not isinstance(raw_items, list):
             raise PortainerClientError("Unexpected response format from Portainer API")
 
-        containers = [_normalize_container(c) for c in raw_items if isinstance(c, dict)]
+        containers = [
+            _normalize_container(c, endpoint_id=endpoint_id, web_url=self.web_url)
+            for c in raw_items
+            if isinstance(c, dict)
+        ]
         containers.sort(
             key=lambda c: (
                 not c.needs_attention,

@@ -1,15 +1,15 @@
 import type {
-  ActionItem,
+  ActionItemDetailResponse,
   ActionItemListResponse,
   ContainerLogsResponse,
-  CreateActionItemPayload,
   HealthResponse,
   IssueLabel,
   PortainerContainerListResponse,
+  ProxmoxGuestDetailResponse,
+  ProxmoxNodeDetailResponse,
   ProxmoxOverviewResponse,
   ProxyListResponse,
   ProxyMetadataUpdate,
-  UpdateActionItemPayload,
 } from "./types";
 
 async function parseError(response: Response): Promise<string> {
@@ -61,38 +61,39 @@ export async function fetchIssues(params: {
   return res.json();
 }
 
+export async function fetchIssueDetail(number: number): Promise<ActionItemDetailResponse> {
+  const res = await fetch(`/api/issues/${number}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
 export async function fetchIssueLabels(): Promise<IssueLabel[]> {
   const res = await fetch("/api/issues/labels");
   if (!res.ok) return [];
   return res.json();
 }
 
-export async function createIssue(payload: CreateActionItemPayload): Promise<ActionItem> {
-  const res = await fetch("/api/issues", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(await parseError(res));
-  return res.json();
-}
-
-export async function updateIssue(
-  number: number,
-  payload: UpdateActionItemPayload,
-): Promise<ActionItem> {
-  const res = await fetch(`/api/issues/${number}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(await parseError(res));
-  return res.json();
-}
-
 export async function fetchProxmoxOverview(refresh = false): Promise<ProxmoxOverviewResponse> {
   const url = refresh ? "/api/proxmox/overview?refresh=true" : "/api/proxmox/overview";
   const res = await fetch(url);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchProxmoxNodeDetail(node: string): Promise<ProxmoxNodeDetailResponse> {
+  const res = await fetch(`/api/proxmox/nodes/${encodeURIComponent(node)}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchProxmoxGuestDetail(
+  node: string,
+  guestType: "qemu" | "lxc",
+  vmid: number,
+): Promise<ProxmoxGuestDetailResponse> {
+  const res = await fetch(
+    `/api/proxmox/nodes/${encodeURIComponent(node)}/${guestType}/${vmid}`,
+  );
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

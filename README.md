@@ -4,22 +4,24 @@ A clean, fast home server dashboard built with **FastAPI** and **React + TypeScr
 
 ## Features
 
-- **Searchable Nginx Proxy Manager Directory (read-only V1)**
+Four focused tabs synced with the URL hash:
+
+- **Proxies (`#/`) — Searchable Nginx Proxy Manager Directory (read-only)**
   - Live sync from NPM's REST API with automatic JWT login, token refresh on expiry/401, and configurable server-side caching.
   - Instant keyboard search (`/` or `⌘K` / `Ctrl+K`) matching domains, forward IP/host, port, custom names, categories, and notes.
   - Cards and compact table views, status filters (`All`, `Pinned`, `HTTPS`, `Disabled`), dynamic category pills, SSL expiry warnings, one-click target copy, and pinned quick-launch bar.
   - Local SQLite persistence for pins, friendly display names, categories, and notes.
-- **GitHub Issues Action Items**
-  - Connects directly to a private GitHub repository for homelab tasks (works even when your server is down).
-  - Filters out pull requests automatically.
-  - Filter by open/closed state, label, or keyword; create new issues (including quick `+ Task` pre-fill from any proxy card, VM, or container); close/reopen issues in one click.
-- **Server Status (Proxmox)**
-  - Live CPU, memory, root disk, swap, load average, and uptime monitoring for your Proxmox host and VMs/LXCs (templates filtered out).
-  - Optional 15-second auto-refresh toggle and direct shortcut button to Proxmox Web UI.
-- **Containers & Logs (Portainer)**
-  - Live container health overview highlighting restarting/unhealthy containers first, with search, status filters, stack badges, and published ports.
+- **Action Items (`#/actions`) — Read-Only GitHub Issues Viewer**
+  - Dedicated GitHub-Issues-style page backed by a private GitHub repository (reachable even when your server is down).
+  - Filters out pull requests automatically; supports Open/Closed tabs, label filtering, and keyword search.
+  - Click any issue to open a full detail view with XSS-safe rendered Markdown (headings, checklists, code blocks, links) and the full comments timeline.
+- **Server Status (`#/server`) — Proxmox Monitoring & Drill-Down**
+  - Live CPU, memory, root disk, swap, load average, and uptime monitoring for your Proxmox host and VMs/LXCs (templates filtered out), with a 15-second auto-refresh toggle and Proxmox Web UI shortcut.
+  - Click any **host machine** to inspect storage pools, physical disks (with SMART health), network interfaces, kernel, and CPU specs.
+  - Click any **VM/LXC** to inspect BIOS/boot settings, CPU/memory config, attached disks, network adapters, PCI/USB passthrough, runtime status, and snapshots.
+- **Containers (`#/containers`) — Portainer Health & Logs**
+  - Highlights restarting/unhealthy containers first, with search, status filters, stack badges, deduplicated published ports, and **per-container deep links** straight into Portainer.
   - Built-in Docker log viewer with multiplexed stdout/stderr demuxing, ANSI stripping, tail selector (`100` / `250` / `500`), timestamps toggle, stream & keyword filtering, and copy button.
-  - Direct shortcut button to Portainer Web UI.
 - **Build-Time Testing & Single-Container Packaging**
   - Multi-stage `Dockerfile` runs frontend typecheck + Vitest tests and backend pytest unit tests during `docker build`, then copies only production artifacts into a slim runtime image.
 

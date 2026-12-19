@@ -1,6 +1,30 @@
-import { Activity, Cpu, ExternalLink, HardDrive, Plus, RefreshCw, Server } from "lucide-react";
-import type { ProxmoxGuest, ProxmoxNode } from "../types";
+import { useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowLeft,
+  ChevronRight,
+  Cpu,
+  Database,
+  ExternalLink,
+  HardDrive,
+  Network,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+} from "lucide-react";
+import { fetchProxmoxGuestDetail, fetchProxmoxNodeDetail } from "../api";
+import type {
+  ProxmoxGuest,
+  ProxmoxGuestDetailResponse,
+  ProxmoxNode,
+  ProxmoxNodeDetailResponse,
+} from "../types";
 import { StatusBanner } from "./StatusBanner";
+
+export type ProxmoxSelection =
+  | { kind: "node"; node: string }
+  | { kind: "guest"; node: string; guestType: "qemu" | "lxc"; vmid: number }
+  | null;
 
 interface ProxmoxStatusPageProps {
   nodes: ProxmoxNode[];
@@ -13,9 +37,10 @@ interface ProxmoxStatusPageProps {
   fetchedAt: string | null;
   autoRefresh: boolean;
   refreshing: boolean;
+  selection: ProxmoxSelection;
+  onSelect: (selection: ProxmoxSelection) => void;
   onToggleAutoRefresh: () => void;
   onRefresh: () => void;
-  onQuickTask: (guest: ProxmoxGuest) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -70,6 +95,16 @@ function MetricBar({
   );
 }
 
+function SpecRow({ label, value }: { label: string; value: string | number | null | undefined }) {
+  if (value === null || value === undefined || value === "") return null;
+  return (
+    <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
+      <p className="text-[10px] font-medium uppercase tracking-wider text-slate-500">{label}</p>
+      <p className="mt-0.5 break-all font-mono text-xs text-slate-200">{String(value)}</p>
+    </div>
+  );
+}
+
 export function ProxmoxStatusPage({
   nodes,
   guests,
@@ -81,10 +116,564 @@ export function ProxmoxStatusPage({
   fetchedAt,
   autoRefresh,
   refreshing,
+  selection,
+  onSelect,
   onToggleAutoRefresh,
   onRefresh,
-  onQuickTask,
 }: ProxmoxStatusPageProps) {
+  const [nodeDetail, setNodeDetail] = useState<ProxmoxNodeDetailResponse | null>(null);
+  const [guestDetail, setGuestDetail] = useState<ProxmoxGuestDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailTick, setDetailTick] = useState(0);
+
+  useEffect(() => {
+    if (!selection) {
+      setNodeDetail(null);
+      setGuestDetail(null);
+      setDetailError(null);
+      return;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+
+    if (selection.kind === "node") {
+      setGuestDetail(null);
+      fetchProxmoxNodeDetail(selection.node)
+        .then((data) => {
+          if (!cancelled) setNodeDetail(data);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setNodeDetail(null);
+            setDetailError(err instanceof Error ? err.message : "Failed to load node details");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setDetailLoading(false);
+        });
+    } else {
+      setNodeDetail(null);
+      fetchProxmoxGuestDetail(selection.node, selection.guestType, selection.vmid)
+        .then((data) => {
+          if (!cancelled) setGuestDetail(data);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setGuestDetail(null);
+            setDetailError(err instanceof Error ? err.message : "Failed to load VM details");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setDetailLoading(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selection, detailTick]);
+
+  // Host node detail view
+  if (selection?.kind === "node") {
+    const n = nodeDetail?.node;
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Server Status
+            </button>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-100">Host: {selection.node}</h2>
+              {nodeDetail && (
+                <p className="text-xs text-slate-400">
+                  Updated {new Date(nodeDetail.fetched_at).toLocaleTimeString()}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDetailTick((t) => t + 1)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${detailLoading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            {(nodeDetail?.web_url ?? webUrl) && (
+              <a
+                href={nodeDetail?.web_url ?? webUrl ?? "#"}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                Open in Proxmox
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+
+        {detailLoading && !nodeDetail ? (
+          <div className="space-y-4">
+            <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+            <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+          </div>
+        ) : detailError ? (
+          <StatusBanner tone="warning" title="Could not load host details" message={detailError} />
+        ) : n && nodeDetail ? (
+          <>
+            <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+              <div className="grid gap-5 md:grid-cols-3">
+                <MetricBar
+                  label="CPU"
+                  percent={n.cpu_percent}
+                  detail={`${n.cpu_threads} threads`}
+                />
+                <MetricBar
+                  label="Memory"
+                  percent={n.mem_percent}
+                  detail={`${formatBytes(n.mem_used)} / ${formatBytes(n.mem_total)}`}
+                />
+                <MetricBar
+                  label="Root Disk"
+                  percent={n.disk_percent}
+                  detail={`${formatBytes(n.disk_used)} / ${formatBytes(n.disk_total)}`}
+                />
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                <SpecRow label="CPU Model" value={n.cpu_model} />
+                <SpecRow
+                  label="Sockets / Cores / Threads"
+                  value={`${nodeDetail.cpu_sockets ?? 1}s / ${n.cpu_cores ?? "?"}c / ${n.cpu_threads}t`}
+                />
+                <SpecRow label="Clock Speed" value={nodeDetail.cpu_mhz ? `${nodeDetail.cpu_mhz} MHz` : null} />
+                <SpecRow label="Uptime" value={formatUptime(n.uptime)} />
+                <SpecRow label="Proxmox Version" value={n.pve_version} />
+                <SpecRow label="Kernel" value={nodeDetail.kernel_version} />
+                <SpecRow
+                  label="Load Average"
+                  value={n.loadavg.length > 0 ? n.loadavg.join(" / ") : null}
+                />
+                <SpecRow
+                  label="Swap"
+                  value={
+                    n.swap_total
+                      ? `${formatBytes(n.swap_used ?? 0)} / ${formatBytes(n.swap_total)}`
+                      : "None"
+                  }
+                />
+              </div>
+            </section>
+
+            {/* Storage Pools */}
+            <section className="space-y-3">
+              <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <Database className="h-3.5 w-3.5" />
+                Storage Pools ({nodeDetail.storage.length})
+              </h3>
+              <div className="grid gap-3 md:grid-cols-3">
+                {nodeDetail.storage.map((pool) => (
+                  <div
+                    key={pool.storage}
+                    className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-slate-100">{pool.storage}</p>
+                        <p className="font-mono text-[11px] text-slate-400">{pool.type}</p>
+                      </div>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                          pool.active
+                            ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                            : "border-slate-700 bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {pool.active ? "Active" : "Inactive"}
+                      </span>
+                    </div>
+                    <MetricBar
+                      label="Usage"
+                      percent={pool.used_percent}
+                      detail={`${formatBytes(pool.used)} / ${formatBytes(pool.total)}`}
+                    />
+                    {pool.content.length > 0 && (
+                      <p className="font-mono text-[10px] text-slate-500">
+                        Content: {pool.content.join(", ")}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* Physical Disks */}
+            {nodeDetail.disks.length > 0 && (
+              <section className="space-y-3">
+                <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  <HardDrive className="h-3.5 w-3.5" />
+                  Physical Disks ({nodeDetail.disks.length})
+                </h3>
+                <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/75">
+                  <table className="w-full min-w-[600px] text-left text-xs">
+                    <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5">Device</th>
+                        <th className="px-4 py-2.5">Model</th>
+                        <th className="px-4 py-2.5">Type</th>
+                        <th className="px-4 py-2.5">Size</th>
+                        <th className="px-4 py-2.5">SMART Health</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {nodeDetail.disks.map((disk) => (
+                        <tr key={disk.devpath}>
+                          <td className="px-4 py-2.5 font-mono text-slate-200">{disk.devpath}</td>
+                          <td className="px-4 py-2.5 text-slate-300">{disk.model ?? "—"}</td>
+                          <td className="px-4 py-2.5 font-mono uppercase text-slate-400">
+                            {disk.type}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-300">
+                            {formatBytes(disk.size)}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                disk.health?.toUpperCase() === "PASSED"
+                                  ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                                  : "border-amber-500/35 bg-amber-500/15 text-amber-200"
+                              }`}
+                            >
+                              <ShieldCheck className="h-3 w-3" />
+                              {disk.health ?? "Unknown"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            {/* Network Interfaces */}
+            {nodeDetail.networks.length > 0 && (
+              <section className="space-y-3">
+                <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  <Network className="h-3.5 w-3.5" />
+                  Network Interfaces ({nodeDetail.networks.length})
+                </h3>
+                <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/75">
+                  <table className="w-full min-w-[560px] text-left text-xs">
+                    <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5">Interface</th>
+                        <th className="px-4 py-2.5">Type</th>
+                        <th className="px-4 py-2.5">Address / CIDR</th>
+                        <th className="px-4 py-2.5">Bridge Ports</th>
+                        <th className="px-4 py-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {nodeDetail.networks.map((iface) => (
+                        <tr key={iface.iface}>
+                          <td className="px-4 py-2.5 font-mono font-medium text-slate-200">
+                            {iface.iface}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-400">{iface.type}</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-300">
+                            {iface.cidr ?? iface.address ?? "—"}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-400">
+                            {iface.bridge_ports ?? "—"}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                iface.active
+                                  ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                                  : "border-slate-700 bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {iface.active ? "Active" : "Down"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+          </>
+        ) : null}
+      </div>
+    );
+  }
+
+  // Guest VM/LXC detail view
+  if (selection?.kind === "guest") {
+    const g = guestDetail?.guest;
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Server Status
+            </button>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-100">
+                {g ? `${g.name}` : `VM ${selection.vmid}`}{" "}
+                <span className="font-mono text-sm font-normal text-slate-400">
+                  ({selection.guestType.toUpperCase()} {selection.vmid})
+                </span>
+              </h2>
+              {guestDetail && (
+                <p className="text-xs text-slate-400">
+                  Node: <span className="font-mono">{selection.node}</span> · Updated{" "}
+                  {new Date(guestDetail.fetched_at).toLocaleTimeString()}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDetailTick((t) => t + 1)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${detailLoading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            {(guestDetail?.web_url ?? webUrl) && (
+              <a
+                href={guestDetail?.web_url ?? webUrl ?? "#"}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                Open in Proxmox
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+
+        {detailLoading && !guestDetail ? (
+          <div className="space-y-4">
+            <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+            <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+          </div>
+        ) : detailError ? (
+          <StatusBanner tone="warning" title="Could not load VM details" message={detailError} />
+        ) : g && guestDetail ? (
+          <>
+            {/* Live metrics & runtime */}
+            <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+              <div className="grid gap-5 md:grid-cols-2">
+                <MetricBar
+                  label="CPU"
+                  percent={g.cpu_percent}
+                  detail={`${g.maxcpu} vCPU`}
+                />
+                <MetricBar
+                  label="Memory"
+                  percent={g.mem_percent}
+                  detail={`${formatBytes(g.mem_used)} / ${formatBytes(g.mem_total)}`}
+                />
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                <SpecRow label="Status" value={guestDetail.qmpstatus ?? g.status} />
+                <SpecRow label="Uptime" value={formatUptime(g.uptime)} />
+                <SpecRow label="Allocated Disk" value={formatBytes(g.disk_total)} />
+                <SpecRow label="PID" value={guestDetail.pid} />
+                <SpecRow
+                  label="Network I/O"
+                  value={`↓${formatBytes(g.netin)} / ↑${formatBytes(g.netout)}`}
+                />
+                <SpecRow
+                  label="Disk I/O"
+                  value={`R ${formatBytes(g.diskread)} / W ${formatBytes(g.diskwrite)}`}
+                />
+                <SpecRow label="Running QEMU" value={guestDetail.running_qemu} />
+                <SpecRow label="Running Machine" value={guestDetail.running_machine} />
+              </div>
+            </section>
+
+            {/* Configuration & Boot */}
+            <section className="space-y-3">
+              <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <Cpu className="h-3.5 w-3.5" />
+                Configuration & Boot Settings
+              </h3>
+              <div className="grid gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 sm:grid-cols-2 lg:grid-cols-4">
+                <SpecRow label="BIOS" value={guestDetail.bios} />
+                <SpecRow label="Machine" value={guestDetail.machine} />
+                <SpecRow label="CPU Type" value={guestDetail.cpu_type} />
+                <SpecRow
+                  label="Sockets × Cores"
+                  value={`${guestDetail.sockets ?? 1} × ${guestDetail.cores ?? g.maxcpu}`}
+                />
+                <SpecRow
+                  label="Configured RAM"
+                  value={guestDetail.memory_mb ? `${guestDetail.memory_mb} MiB` : null}
+                />
+                <SpecRow label="OS Type" value={guestDetail.ostype} />
+                <SpecRow label="Boot Order" value={guestDetail.boot_order} />
+                <SpecRow label="Start on Boot" value={guestDetail.onboot ? "Yes" : "No"} />
+                <SpecRow label="Startup Order" value={guestDetail.startup} />
+                <SpecRow label="SCSI Controller" value={guestDetail.scsihw} />
+                <SpecRow label="NUMA" value={guestDetail.numa ? "Enabled" : "Disabled"} />
+                <SpecRow label="Guest Agent" value={guestDetail.agent} />
+              </div>
+
+              {guestDetail.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {guestDetail.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-0.5 font-mono text-[11px] text-indigo-200"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {guestDetail.description && (
+                <p className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs text-slate-300">
+                  {guestDetail.description}
+                </p>
+              )}
+            </section>
+
+            {/* Devices: Disks, Networks, Passthrough */}
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+                <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  <HardDrive className="h-3.5 w-3.5" />
+                  Disks & Media ({guestDetail.disks.length})
+                </h3>
+                {guestDetail.disks.length === 0 ? (
+                  <p className="text-xs text-slate-500">No disks configured.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {guestDetail.disks.map((dev) => (
+                      <div
+                        key={dev.key}
+                        className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 font-mono text-[11px]"
+                      >
+                        <span className="font-semibold text-indigo-300">{dev.key}</span>
+                        <p className="mt-0.5 break-all text-slate-300">{dev.value}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-4">
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <Network className="h-3.5 w-3.5" />
+                    Network Adapters ({guestDetail.networks.length})
+                  </h3>
+                  {guestDetail.networks.length === 0 ? (
+                    <p className="text-xs text-slate-500">No network adapters configured.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {guestDetail.networks.map((dev) => (
+                        <div
+                          key={dev.key}
+                          className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 font-mono text-[11px]"
+                        >
+                          <span className="font-semibold text-emerald-300">{dev.key}</span>
+                          <p className="mt-0.5 break-all text-slate-300">{dev.value}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {guestDetail.passthrough.length > 0 && (
+                  <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      PCI / USB Passthrough ({guestDetail.passthrough.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {guestDetail.passthrough.map((dev) => (
+                        <div
+                          key={dev.key}
+                          className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 font-mono text-[11px]"
+                        >
+                          <span className="font-semibold text-amber-300">{dev.key}</span>
+                          <p className="mt-0.5 break-all text-slate-300">{dev.value}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Snapshots */}
+            <section className="space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Snapshots ({guestDetail.snapshots.length})
+              </h3>
+              {guestDetail.snapshots.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 px-4 py-6 text-center text-xs text-slate-500">
+                  No snapshots configured.
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {guestDetail.snapshots.map((snap) => (
+                    <div
+                      key={snap.name}
+                      className="rounded-xl border border-slate-800 bg-slate-900/75 px-4 py-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-semibold text-slate-100">
+                          {snap.name}
+                        </span>
+                        {snap.snaptime && (
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {new Date(snap.snaptime * 1000).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                      {snap.description && (
+                        <p className="mt-1 text-xs text-slate-400">{snap.description}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        ) : null}
+      </div>
+    );
+  }
+
+  // Overview page
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -94,7 +683,7 @@ export function ProxmoxStatusPage({
           </h2>
           <p className="text-xs text-slate-400">
             {fetchedAt
-              ? `Updated ${new Date(fetchedAt).toLocaleTimeString()}${cached ? " (cached)" : ""}`
+              ? `Updated ${new Date(fetchedAt).toLocaleTimeString()}${cached ? " (cached)" : ""} · Click any host or VM for full details`
               : "Host and virtual machine CPU & memory overview"}
           </p>
         </div>
@@ -155,7 +744,6 @@ export function ProxmoxStatusPage({
         </div>
       ) : (
         <>
-          {/* Host Machine Cards */}
           {nodes.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -165,9 +753,11 @@ export function ProxmoxStatusPage({
 
               <div className="grid gap-4">
                 {nodes.map((node) => (
-                  <article
+                  <button
                     key={node.node}
-                    className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5"
+                    type="button"
+                    onClick={() => onSelect({ kind: "node", node: node.node })}
+                    className="group w-full rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 text-left transition hover:border-indigo-500/50 hover:bg-slate-900"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
@@ -177,7 +767,9 @@ export function ProxmoxStatusPage({
                               node.status === "online" ? "bg-emerald-400" : "bg-rose-500"
                             }`}
                           />
-                          <h3 className="text-base font-semibold text-slate-100">{node.node}</h3>
+                          <h3 className="text-base font-semibold text-slate-100 group-hover:text-indigo-200">
+                            {node.node}
+                          </h3>
                           <span className="rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 font-mono text-[10px] uppercase text-slate-300">
                             {node.status}
                           </span>
@@ -210,6 +802,10 @@ export function ProxmoxStatusPage({
                             </span>
                           </div>
                         )}
+                        <span className="inline-flex items-center gap-0.5 text-xs font-medium text-indigo-300">
+                          Details
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </span>
                       </div>
                     </div>
 
@@ -230,19 +826,12 @@ export function ProxmoxStatusPage({
                         detail={`${formatBytes(node.disk_used)} / ${formatBytes(node.disk_total)}`}
                       />
                     </div>
-
-                    {node.swap_total !== null && node.swap_total > 0 && (
-                      <p className="mt-3 font-mono text-[11px] text-slate-500">
-                        Swap: {formatBytes(node.swap_used ?? 0)} / {formatBytes(node.swap_total)}
-                      </p>
-                    )}
-                  </article>
+                  </button>
                 ))}
               </div>
             </section>
           )}
 
-          {/* VMs & LXCs */}
           {guests.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -252,11 +841,20 @@ export function ProxmoxStatusPage({
 
               <div className="grid gap-4 md:grid-cols-2">
                 {guests.map((guest) => (
-                  <article
+                  <button
                     key={guest.id}
-                    className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5"
+                    type="button"
+                    onClick={() =>
+                      onSelect({
+                        kind: "guest",
+                        node: guest.node,
+                        guestType: guest.type,
+                        vmid: guest.vmid,
+                      })
+                    }
+                    className="group flex w-full flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 text-left transition hover:border-indigo-500/50 hover:bg-slate-900"
                   >
-                    <div>
+                    <div className="w-full">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
@@ -265,7 +863,9 @@ export function ProxmoxStatusPage({
                                 guest.status === "running" ? "bg-emerald-400" : "bg-slate-500"
                               }`}
                             />
-                            <h3 className="text-base font-semibold text-slate-100">{guest.name}</h3>
+                            <h3 className="text-base font-semibold text-slate-100 group-hover:text-indigo-200">
+                              {guest.name}
+                            </h3>
                             <span className="rounded-md border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
                               {guest.type} {guest.vmid}
                             </span>
@@ -279,14 +879,10 @@ export function ProxmoxStatusPage({
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => onQuickTask(guest)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-indigo-500/50 hover:bg-indigo-500/10 hover:text-indigo-200"
-                        >
-                          <Plus className="h-3 w-3" />
-                          Task
-                        </button>
+                        <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-indigo-300">
+                          Details
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </span>
                       </div>
 
                       <div className="mt-4 space-y-3.5">
@@ -303,7 +899,7 @@ export function ProxmoxStatusPage({
                       </div>
                     </div>
 
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 font-mono text-[11px] text-slate-400">
+                    <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 font-mono text-[11px] text-slate-400">
                       <span className="inline-flex items-center gap-1">
                         <HardDrive className="h-3 w-3 text-slate-500" />
                         Disk: {formatBytes(guest.disk_total)}
@@ -312,7 +908,7 @@ export function ProxmoxStatusPage({
                         Net ↓{formatBytes(guest.netin)} ↑{formatBytes(guest.netout)}
                       </span>
                     </div>
-                  </article>
+                  </button>
                 ))}
               </div>
             </section>

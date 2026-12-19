@@ -163,3 +163,184 @@ async def test_proxmox_tolerates_node_status_error_and_sanitizes_auth_error() ->
         await client_fail.get_overview()
     assert "top-secret" not in str(exc_info.value)
     assert "authentication failed" in str(exc_info.value).lower()
+
+
+async def test_proxmox_node_and_guest_detail_endpoints() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api2/json/cluster/resources":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "type": "node",
+                            "node": "pve1",
+                            "status": "online",
+                            "cpu": 0.05,
+                            "maxcpu": 16,
+                            "mem": 8 * 1024**3,
+                            "maxmem": 32 * 1024**3,
+                            "disk": 10 * 1024**3,
+                            "maxdisk": 80 * 1024**3,
+                            "uptime": 10000,
+                        },
+                        {
+                            "type": "qemu",
+                            "vmid": 100,
+                            "name": "main-server",
+                            "node": "pve1",
+                            "status": "running",
+                            "template": 0,
+                            "cpu": 0.1,
+                            "maxcpu": 8,
+                            "mem": 4 * 1024**3,
+                            "maxmem": 16 * 1024**3,
+                            "disk": 0,
+                            "maxdisk": 500 * 1024**3,
+                            "uptime": 5000,
+                        },
+                    ]
+                },
+            )
+        if path == "/api2/json/nodes/pve1/status":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "kversion": "Linux 6.5.11-8-pve",
+                        "pveversion": "pve-manager/8.1.4",
+                        "cpuinfo": {
+                            "model": "Ryzen 7",
+                            "cores": 8,
+                            "cpus": 16,
+                            "sockets": 1,
+                            "mhz": "3600",
+                        },
+                    }
+                },
+            )
+        if path == "/api2/json/nodes/pve1/storage":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "storage": "local-lvm",
+                            "type": "lvmthin",
+                            "content": "images,rootdir",
+                            "active": 1,
+                            "enabled": 1,
+                            "used": 10,
+                            "avail": 90,
+                            "total": 100,
+                        }
+                    ]
+                },
+            )
+        if path == "/api2/json/nodes/pve1/network":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "iface": "vmbr0",
+                            "type": "bridge",
+                            "active": 1,
+                            "autostart": 1,
+                            "cidr": "10.0.0.2/24",
+                            "bridge_ports": "eno1",
+                        }
+                    ]
+                },
+            )
+        if path == "/api2/json/nodes/pve1/disks/list":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "devpath": "/dev/nvme0n1",
+                            "model": "NVMe SSD",
+                            "type": "nvme",
+                            "size": 1000,
+                            "health": "PASSED",
+                        }
+                    ]
+                },
+            )
+        if path == "/api2/json/nodes/pve1/qemu/100/status/current":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "pid": 1234,
+                        "qmpstatus": "running",
+                        "running-qemu": "8.1.5",
+                        "running-machine": "pc-q35-8.1",
+                        "freemem": 1024,
+                    }
+                },
+            )
+        if path == "/api2/json/nodes/pve1/qemu/100/config":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "bios": "ovmf",
+                        "machine": "q35",
+                        "cpu": "host",
+                        "sockets": 1,
+                        "cores": 8,
+                        "memory": "16384",
+                        "boot": "order=scsi0",
+                        "onboot": 1,
+                        "ostype": "l26",
+                        "scsi0": "local-lvm:vm-100-disk-0,size=500G",
+                        "net0": "virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0",
+                        "hostpci0": "0000:05:00.0",
+                        "tags": "infra;prod",
+                    }
+                },
+            )
+        if path == "/api2/json/nodes/pve1/qemu/100/snapshot":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"name": "current", "description": "You are here!"},
+                        {"name": "pre-upgrade", "description": "Before OS patch", "snaptime": 100},
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    settings = Settings(
+        proxmox_url="https://pve.example.local:8006",
+        proxmox_web_url="https://pve-ui.example.local",
+        proxmox_token_id="dash@pam!ro",
+        proxmox_token_secret="pve-secret",
+    )
+    client = ProxmoxClient(settings, transport=httpx.MockTransport(handler))
+
+    node_detail = await client.get_node_detail("pve1")
+    assert node_detail.kernel_version == "Linux 6.5.11-8-pve"
+    assert node_detail.web_url == "https://pve-ui.example.local/#v1:0:=node/pve1"
+    assert node_detail.storage[0].storage == "local-lvm"
+    assert node_detail.networks[0].iface == "vmbr0"
+    assert node_detail.disks[0].health == "PASSED"
+
+    guest_detail = await client.get_guest_detail("pve1", "qemu", 100)
+    assert guest_detail.pid == 1234
+    assert guest_detail.bios == "ovmf"
+    assert guest_detail.memory_mb == 16384
+    assert guest_detail.onboot is True
+    assert guest_detail.tags == ["infra", "prod"]
+    assert guest_detail.disks[0].key == "scsi0"
+    assert guest_detail.networks[0].key == "net0"
+    assert guest_detail.passthrough[0].key == "hostpci0"
+    assert [s.name for s in guest_detail.snapshots] == ["pre-upgrade"]
+
+    with pytest.raises(ProxmoxClientError) as exc_info:
+        await client.get_node_detail("bad/node")
+    assert exc_info.value.status_code == 400

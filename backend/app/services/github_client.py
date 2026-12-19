@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 
 from app.config import Settings
-from app.models import ActionItem, IssueLabel
+from app.models import ActionItem, IssueComment, IssueLabel
 
 
 class GitHubClientError(Exception):
@@ -31,14 +31,29 @@ def _normalize_issue(raw: dict[str, Any]) -> ActionItem:
         if isinstance(lbl, dict) and lbl.get("name")
     ]
     state = "closed" if raw.get("state") == "closed" else "open"
+    user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+    author = str(user["login"]) if user.get("login") else None
     return ActionItem(
         number=int(raw["number"]),
         title=str(raw.get("title") or ""),
         body=str(raw.get("body") or ""),
         state=state,
         html_url=str(raw.get("html_url") or ""),
+        author=author,
         labels=labels,
         comments=int(raw.get("comments") or 0),
+        created_at=str(raw.get("created_at") or ""),
+        updated_at=str(raw.get("updated_at") or ""),
+    )
+
+
+def _normalize_comment(raw: dict[str, Any]) -> IssueComment:
+    user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+    return IssueComment(
+        id=int(raw["id"]),
+        author=str(user.get("login") or "unknown"),
+        body=str(raw.get("body") or ""),
+        html_url=str(raw.get("html_url") or ""),
         created_at=str(raw.get("created_at") or ""),
         updated_at=str(raw.get("updated_at") or ""),
     )
@@ -77,10 +92,13 @@ class GitHubIssuesClient:
     def _build_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=10.0, transport=self._transport)
 
-    def _handle_error_status(self, resp: httpx.Response, repo: str) -> None:
+    def _handle_error_status(
+        self, resp: httpx.Response, repo: str, not_found_msg: str = ""
+    ) -> None:
         if resp.status_code == 404:
             raise GitHubClientError(
-                f"Repository '{repo}' not found or token lacks access", status_code=502
+                not_found_msg or f"Repository '{repo}' not found or token lacks access",
+                status_code=404 if not_found_msg else 502,
             )
         if resp.status_code in (401, 403):
             raise GitHubClientError(
@@ -141,6 +159,42 @@ class GitHubIssuesClient:
                 or any(needle in lbl.name.lower() for lbl in item.labels)
             ]
         return items
+
+    async def get_issue_detail(self, number: int) -> tuple[ActionItem, list[IssueComment]]:
+        token, repo = self._ensure_configured()
+        async with self._build_client() as client:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{repo}/issues/{number}",
+                    headers=self._headers(token),
+                )
+            except httpx.HTTPError as exc:
+                raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
+
+            self._handle_error_status(
+                resp, repo, not_found_msg=f"Issue #{number} not found in '{repo}'"
+            )
+            raw_issue = resp.json()
+            if not isinstance(raw_issue, dict) or "pull_request" in raw_issue:
+                raise GitHubClientError(f"Issue #{number} not found in '{repo}'", status_code=404)
+
+            comments: list[IssueComment] = []
+            try:
+                c_resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{repo}/issues/{number}/comments",
+                    params={"per_page": 100},
+                    headers=self._headers(token),
+                )
+                if c_resp.status_code == 200:
+                    raw_comments = c_resp.json()
+                    if isinstance(raw_comments, list):
+                        comments = [
+                            _normalize_comment(c) for c in raw_comments if isinstance(c, dict)
+                        ]
+            except (httpx.HTTPError, ValueError):
+                comments = []
+
+        return _normalize_issue(raw_issue), comments
 
     async def list_labels(self) -> list[IssueLabel]:
         token, repo = self._ensure_configured()

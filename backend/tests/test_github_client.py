@@ -120,3 +120,62 @@ async def test_github_client_404_and_unconfigured() -> None:
     with pytest.raises(GitHubClientError) as exc_info2:
         await unconfigured.list_issues()
     assert exc_info2.value.status_code == 503
+
+
+async def test_github_client_get_issue_detail_and_comments() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/owner/ops/issues/5":
+            return httpx.Response(
+                200,
+                json={
+                    "number": 5,
+                    "title": "Check storage pool",
+                    "body": "- [ ] Verify SMART status",
+                    "state": "open",
+                    "html_url": "https://github.com/owner/ops/issues/5",
+                    "user": {"login": "octocat"},
+                    "labels": [{"name": "area:storage", "color": "5319e7"}],
+                    "comments": 1,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-02T00:00:00Z",
+                },
+            )
+        if request.url.path == "/repos/owner/ops/issues/5/comments":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 99,
+                        "user": {"login": "helper"},
+                        "body": "All disks look healthy.",
+                        "html_url": "https://github.com/owner/ops/issues/5#issuecomment-99",
+                        "created_at": "2026-01-02T01:00:00Z",
+                        "updated_at": "2026-01-02T01:00:00Z",
+                    }
+                ],
+            )
+        if request.url.path == "/repos/owner/ops/issues/6":
+            return httpx.Response(
+                200,
+                json={
+                    "number": 6,
+                    "title": "A PR",
+                    "pull_request": {"url": "https://api.github.com/repos/owner/ops/pulls/6"},
+                },
+            )
+        return httpx.Response(404)
+
+    client = GitHubIssuesClient(
+        Settings(github_token="ghp_test", github_issues_repo="owner/ops"),
+        transport=httpx.MockTransport(handler),
+    )
+    item, comments = await client.get_issue_detail(5)
+    assert item.author == "octocat"
+    assert item.title == "Check storage pool"
+    assert len(comments) == 1
+    assert comments[0].author == "helper"
+    assert "healthy" in comments[0].body
+
+    with pytest.raises(GitHubClientError) as exc_info:
+        await client.get_issue_detail(6)
+    assert exc_info.value.status_code == 404

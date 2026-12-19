@@ -33,6 +33,7 @@ const sampleContainers: PortainerContainer[] = [
     stack: "worker-stack",
     created_at: null,
     ports: [],
+    portainer_url: "https://port.example.local/#!/2/docker/containers/bbbb111122223333",
   },
   {
     id: "aaaa111122223333",
@@ -46,11 +47,12 @@ const sampleContainers: PortainerContainer[] = [
     stack: "media-stack",
     created_at: null,
     ports: [{ public_port: 8096, private_port: 8096, type: "tcp" }],
+    portainer_url: "https://port.example.local/#!/2/docker/containers/aaaa111122223333",
   },
 ];
 
 describe("PortainerContainersPage", () => {
-  it("filters containers and opens/filters container logs", async () => {
+  it("renders per-container Portainer links, filters containers, and opens logs", async () => {
     const user = userEvent.setup();
 
     render(
@@ -64,12 +66,14 @@ describe("PortainerContainersPage", () => {
         fetchedAt={null}
         refreshing={false}
         onRefresh={vi.fn()}
-        onQuickTask={vi.fn()}
       />,
     );
 
-    expect(screen.getByText("worker-dev")).toBeInTheDocument();
-    expect(screen.getByText("media")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Task/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open worker-dev in Portainer" })).toHaveAttribute(
+      "href",
+      "https://port.example.local/#!/2/docker/containers/bbbb111122223333",
+    );
 
     await user.click(screen.getByRole("button", { name: /Attention \(1\)/i }));
     expect(screen.getByText("worker-dev")).toBeInTheDocument();

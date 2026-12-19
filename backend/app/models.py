@@ -64,10 +64,27 @@ class ActionItem(BaseModel):
     body: str = ""
     state: Literal["open", "closed"]
     html_url: str
+    author: str | None = None
     labels: list[IssueLabel] = Field(default_factory=list)
     comments: int = 0
     created_at: str
     updated_at: str
+
+
+class IssueComment(BaseModel):
+    id: int
+    author: str
+    body: str = ""
+    html_url: str
+    created_at: str
+    updated_at: str
+
+
+class ActionItemDetailResponse(BaseModel):
+    item: ActionItem
+    comments: list[IssueComment] = Field(default_factory=list)
+    repo: str | None = None
+    repo_url: str | None = None
 
 
 class ActionItemListResponse(BaseModel):
@@ -109,6 +126,7 @@ class ProxmoxNode(BaseModel):
     uptime: int = 0
     loadavg: list[str] = Field(default_factory=list)
     pve_version: str | None = None
+    web_url: str | None = None
 
 
 class ProxmoxGuest(BaseModel):
@@ -130,6 +148,7 @@ class ProxmoxGuest(BaseModel):
     netout: int = 0
     diskread: int = 0
     diskwrite: int = 0
+    web_url: str | None = None
 
 
 class ProxmoxOverviewResponse(BaseModel):
@@ -140,6 +159,96 @@ class ProxmoxOverviewResponse(BaseModel):
     fetched_at: str | None = None
     configured: bool
     error: str | None = None
+
+
+class ProxmoxStoragePool(BaseModel):
+    storage: str
+    type: str
+    content: list[str] = Field(default_factory=list)
+    active: bool = False
+    enabled: bool = False
+    used: int = 0
+    avail: int = 0
+    total: int = 0
+    used_percent: float = 0.0
+
+
+class ProxmoxNetworkInterface(BaseModel):
+    iface: str
+    type: str
+    active: bool = False
+    autostart: bool = False
+    cidr: str | None = None
+    address: str | None = None
+    gateway: str | None = None
+    bridge_ports: str | None = None
+    comments: str | None = None
+
+
+class ProxmoxPhysicalDisk(BaseModel):
+    devpath: str
+    model: str | None = None
+    type: str = "unknown"
+    size: int = 0
+    health: str | None = None
+    serial: str | None = None
+    wearout: str | None = None
+    used: str | None = None
+
+
+class ProxmoxNodeDetailResponse(BaseModel):
+    node: ProxmoxNode
+    kernel_version: str | None = None
+    cpu_sockets: int | None = None
+    cpu_mhz: str | None = None
+    storage: list[ProxmoxStoragePool] = Field(default_factory=list)
+    networks: list[ProxmoxNetworkInterface] = Field(default_factory=list)
+    disks: list[ProxmoxPhysicalDisk] = Field(default_factory=list)
+    web_url: str | None = None
+    fetched_at: str
+
+
+class ProxmoxConfigDevice(BaseModel):
+    key: str
+    value: str
+
+
+class ProxmoxSnapshot(BaseModel):
+    name: str
+    description: str | None = None
+    snaptime: int | None = None
+    vmstate: bool = False
+
+
+class ProxmoxGuestDetailResponse(BaseModel):
+    guest: ProxmoxGuest
+    pid: int | None = None
+    qmpstatus: str | None = None
+    running_machine: str | None = None
+    running_qemu: str | None = None
+    freemem: int | None = None
+    balloon: int | None = None
+    bios: str | None = None
+    machine: str | None = None
+    cpu_type: str | None = None
+    sockets: int | None = None
+    cores: int | None = None
+    memory_mb: int | None = None
+    ostype: str | None = None
+    boot_order: str | None = None
+    onboot: bool = False
+    startup: str | None = None
+    scsihw: str | None = None
+    numa: bool = False
+    agent: str | None = None
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    disks: list[ProxmoxConfigDevice] = Field(default_factory=list)
+    networks: list[ProxmoxConfigDevice] = Field(default_factory=list)
+    passthrough: list[ProxmoxConfigDevice] = Field(default_factory=list)
+    snapshots: list[ProxmoxSnapshot] = Field(default_factory=list)
+    web_url: str | None = None
+    fetched_at: str
 
 
 class ContainerPort(BaseModel):
@@ -160,6 +269,7 @@ class PortainerContainer(BaseModel):
     stack: str | None = None
     created_at: str | None = None
     ports: list[ContainerPort] = Field(default_factory=list)
+    portainer_url: str | None = None
 
 
 class ContainerSummary(BaseModel):

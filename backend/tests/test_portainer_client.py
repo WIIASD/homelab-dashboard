@@ -89,6 +89,7 @@ async def test_portainer_client_lists_sorts_dedups_ports_and_fetches_logs() -> N
     settings = Settings(
         portainer_url="https://port.example.local",
         portainer_api_key="ptr-key",
+        portainer_web_url="https://port-ui.example.local",
     )
     client = PortainerClient(settings, transport=httpx.MockTransport(handler))
 
@@ -104,6 +105,10 @@ async def test_portainer_client_lists_sorts_dedups_ports_and_fetches_logs() -> N
     assert containers[1].health == "healthy"
     assert containers[1].stack == "media-stack"
     assert len(containers[1].ports) == 1  # IPv4 + IPv6 deduplicated
+    assert (
+        containers[1].portainer_url
+        == "https://port-ui.example.local/#!/2/docker/containers/aaaa111122223333"
+    )
 
     lines, tail = await client.get_container_logs("worker-dev", tail=50, timestamps=True)
     assert tail == 50

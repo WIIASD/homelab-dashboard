@@ -1,8 +1,130 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ProxmoxStatusPage } from "../components/ProxmoxStatusPage";
 import type { ProxmoxGuest, ProxmoxNode } from "../types";
+
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return {
+    ...actual,
+    fetchProxmoxNodeDetail: vi.fn().mockResolvedValue({
+      node: {
+        node: "pve1",
+        status: "online",
+        cpu_percent: 12.4,
+        cpu_cores: 8,
+        cpu_threads: 16,
+        cpu_model: "AMD Ryzen 7",
+        mem_used: 24 * 1024 ** 3,
+        mem_total: 32 * 1024 ** 3,
+        mem_percent: 75.0,
+        swap_used: 0,
+        swap_total: 8 * 1024 ** 3,
+        disk_used: 10 * 1024 ** 3,
+        disk_total: 100 * 1024 ** 3,
+        disk_percent: 10.0,
+        uptime: 90000,
+        loadavg: ["0.40", "0.29", "0.23"],
+        pve_version: "pve-manager/8.1.4",
+        web_url: "https://pve.example.local/#v1:0:=node/pve1",
+      },
+      kernel_version: "Linux 6.5.11-8-pve",
+      cpu_sockets: 1,
+      cpu_mhz: "3600",
+      storage: [
+        {
+          storage: "local-lvm",
+          type: "lvmthin",
+          content: ["images", "rootdir"],
+          active: true,
+          enabled: true,
+          used: 10 * 1024 ** 3,
+          avail: 90 * 1024 ** 3,
+          total: 100 * 1024 ** 3,
+          used_percent: 10,
+        },
+      ],
+      networks: [
+        {
+          iface: "vmbr0",
+          type: "bridge",
+          active: true,
+          autostart: true,
+          cidr: "10.0.0.2/24",
+          address: null,
+          gateway: null,
+          bridge_ports: "eno1",
+          comments: null,
+        },
+      ],
+      disks: [
+        {
+          devpath: "/dev/nvme0n1",
+          model: "NVMe SSD",
+          type: "nvme",
+          size: 250 * 1024 ** 3,
+          health: "PASSED",
+          serial: null,
+          wearout: null,
+          used: null,
+        },
+      ],
+      web_url: "https://pve.example.local/#v1:0:=node/pve1",
+      fetched_at: "2026-12-19T00:00:00Z",
+    }),
+    fetchProxmoxGuestDetail: vi.fn().mockResolvedValue({
+      guest: {
+        id: "qemu/100",
+        vmid: 100,
+        name: "main-server",
+        type: "qemu",
+        node: "pve1",
+        status: "running",
+        cpu_percent: 4.5,
+        maxcpu: 8,
+        mem_used: 12 * 1024 ** 3,
+        mem_total: 16 * 1024 ** 3,
+        mem_percent: 75.0,
+        disk_used: 0,
+        disk_total: 200 * 1024 ** 3,
+        uptime: 36000,
+        netin: 1024,
+        netout: 2048,
+        diskread: 0,
+        diskwrite: 0,
+        web_url: "https://pve.example.local/#v1:0:=qemu/100",
+      },
+      pid: 1234,
+      qmpstatus: "running",
+      running_machine: "pc-q35-8.1",
+      running_qemu: "8.1.5",
+      freemem: 1024,
+      balloon: null,
+      bios: "ovmf",
+      machine: "q35",
+      cpu_type: "host",
+      sockets: 1,
+      cores: 8,
+      memory_mb: 16384,
+      ostype: "l26",
+      boot_order: "order=scsi0",
+      onboot: true,
+      startup: "order=100",
+      scsihw: "virtio-scsi-single",
+      numa: false,
+      agent: null,
+      description: null,
+      tags: ["infra"],
+      disks: [{ key: "scsi0", value: "local-lvm:vm-100-disk-0,size=500G" }],
+      networks: [{ key: "net0", value: "virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0" }],
+      passthrough: [],
+      snapshots: [{ name: "pre-patch", description: "Before update", snaptime: 1700000000, vmstate: false }],
+      web_url: "https://pve.example.local/#v1:0:=qemu/100",
+      fetched_at: "2026-12-19T00:00:00Z",
+    }),
+  };
+});
 
 const sampleNodes: ProxmoxNode[] = [
   {
@@ -50,11 +172,11 @@ const sampleGuests: ProxmoxGuest[] = [
 ];
 
 describe("ProxmoxStatusPage", () => {
-  it("renders host and VM metrics and Proxmox Web UI link", async () => {
+  it("opens host and VM detail views without Task buttons", async () => {
     const user = userEvent.setup();
-    const onQuickTask = vi.fn();
+    const onSelect = vi.fn();
 
-    render(
+    const { rerender } = render(
       <ProxmoxStatusPage
         nodes={sampleNodes}
         guests={sampleGuests}
@@ -66,21 +188,71 @@ describe("ProxmoxStatusPage", () => {
         fetchedAt={null}
         autoRefresh={true}
         refreshing={false}
+        selection={null}
+        onSelect={onSelect}
         onToggleAutoRefresh={vi.fn()}
         onRefresh={vi.fn()}
-        onQuickTask={onQuickTask}
       />,
     );
 
-    expect(screen.getByText("main-server")).toBeInTheDocument();
-    expect(screen.getByText("12.4%")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Task/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Proxmox Web UI/i })).toHaveAttribute(
       "href",
       "https://pve.example.local",
     );
 
-    await user.click(screen.getByRole("button", { name: "Task" }));
-    expect(onQuickTask).toHaveBeenCalledWith(sampleGuests[0]);
+    await user.click(screen.getByRole("heading", { name: "pve1" }));
+    expect(onSelect).toHaveBeenCalledWith({ kind: "node", node: "pve1" });
+
+    rerender(
+      <ProxmoxStatusPage
+        nodes={sampleNodes}
+        guests={sampleGuests}
+        webUrl="https://pve.example.local"
+        loading={false}
+        configured={true}
+        error={null}
+        cached={false}
+        fetchedAt={null}
+        autoRefresh={true}
+        refreshing={false}
+        selection={{ kind: "node", node: "pve1" }}
+        onSelect={onSelect}
+        onToggleAutoRefresh={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("local-lvm")).toBeInTheDocument();
+    });
+    expect(screen.getByText("/dev/nvme0n1")).toBeInTheDocument();
+    expect(screen.getByText("vmbr0")).toBeInTheDocument();
+
+    rerender(
+      <ProxmoxStatusPage
+        nodes={sampleNodes}
+        guests={sampleGuests}
+        webUrl="https://pve.example.local"
+        loading={false}
+        configured={true}
+        error={null}
+        cached={false}
+        fetchedAt={null}
+        autoRefresh={true}
+        refreshing={false}
+        selection={{ kind: "guest", node: "pve1", guestType: "qemu", vmid: 100 }}
+        onSelect={onSelect}
+        onToggleAutoRefresh={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("ovmf")).toBeInTheDocument();
+    });
+    expect(screen.getByText("scsi0")).toBeInTheDocument();
+    expect(screen.getByText("pre-patch")).toBeInTheDocument();
   });
 
   it("renders degraded banner when Proxmox API fails", () => {
@@ -96,9 +268,10 @@ describe("ProxmoxStatusPage", () => {
         fetchedAt={null}
         autoRefresh={false}
         refreshing={false}
+        selection={null}
+        onSelect={vi.fn()}
         onToggleAutoRefresh={vi.fn()}
         onRefresh={vi.fn()}
-        onQuickTask={vi.fn()}
       />,
     );
 

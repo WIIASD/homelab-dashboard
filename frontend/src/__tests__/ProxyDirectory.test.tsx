@@ -54,7 +54,6 @@ const sampleProxies: ProxyHost[] = [
 describe("ProxyDirectory", () => {
   it("renders proxy hosts and filters by search query", () => {
     const onUpdateMeta = vi.fn().mockResolvedValue(undefined);
-    const onQuickTask = vi.fn();
 
     const { rerender } = render(
       <ProxyDirectory
@@ -66,14 +65,13 @@ describe("ProxyDirectory", () => {
         cached={false}
         fetchedAt={null}
         onUpdateMeta={onUpdateMeta}
-        onQuickTask={onQuickTask}
       />,
     );
 
     expect(screen.getByText("Media Server")).toBeInTheDocument();
     expect(screen.getByText("git.example.local")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Task/i })).not.toBeInTheDocument();
 
-    // Filter by forward IP
     rerender(
       <ProxyDirectory
         proxies={sampleProxies}
@@ -84,7 +82,6 @@ describe("ProxyDirectory", () => {
         cached={false}
         fetchedAt={null}
         onUpdateMeta={onUpdateMeta}
-        onQuickTask={onQuickTask}
       />,
     );
 
@@ -95,7 +92,6 @@ describe("ProxyDirectory", () => {
   it("toggles pin metadata and switches to table view", async () => {
     const user = userEvent.setup();
     const onUpdateMeta = vi.fn().mockResolvedValue(undefined);
-    const onQuickTask = vi.fn();
 
     render(
       <ProxyDirectory
@@ -107,7 +103,6 @@ describe("ProxyDirectory", () => {
         cached={false}
         fetchedAt={null}
         onUpdateMeta={onUpdateMeta}
-        onQuickTask={onQuickTask}
       />,
     );
 
@@ -129,7 +124,6 @@ describe("ProxyDirectory", () => {
         cached={false}
         fetchedAt={null}
         onUpdateMeta={vi.fn()}
-        onQuickTask={vi.fn()}
       />,
     );
 

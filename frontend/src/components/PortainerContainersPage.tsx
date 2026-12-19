@@ -5,7 +5,6 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Plus,
   RefreshCw,
   Search,
   Terminal,
@@ -31,7 +30,6 @@ interface PortainerContainersPageProps {
   fetchedAt: string | null;
   refreshing: boolean;
   onRefresh: () => void;
-  onQuickTask: (container: PortainerContainer) => void;
 }
 
 function stateBadge(container: PortainerContainer) {
@@ -60,7 +58,6 @@ export function PortainerContainersPage({
   fetchedAt,
   refreshing,
   onRefresh,
-  onQuickTask,
 }: PortainerContainersPageProps) {
   const [filter, setFilter] = useState<ContainerFilter>("all");
   const [search, setSearch] = useState("");
@@ -312,15 +309,18 @@ export function PortainerContainersPage({
                         Logs
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onQuickTask(container)}
-                        aria-label={`Create task for ${container.name}`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-indigo-500/50 hover:bg-indigo-500/10 hover:text-indigo-200"
-                      >
-                        <Plus className="h-3 w-3" />
-                        Task
-                      </button>
+                      {container.portainer_url && (
+                        <a
+                          href={container.portainer_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open ${container.name} in Portainer`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-indigo-500/50 hover:bg-indigo-500/10 hover:text-indigo-200"
+                        >
+                          Portainer
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
                     </div>
                   </div>
                 </article>

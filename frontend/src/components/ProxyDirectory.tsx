@@ -8,7 +8,6 @@ import {
   Lock,
   LockOpen,
   Pencil,
-  Plus,
   Star,
 } from "lucide-react";
 import type { ProxyHost, ProxyMetadataUpdate } from "../types";
@@ -26,7 +25,6 @@ interface ProxyDirectoryProps {
   cached: boolean;
   fetchedAt: string | null;
   onUpdateMeta: (proxyId: number, payload: ProxyMetadataUpdate) => Promise<void>;
-  onQuickTask: (proxy: ProxyHost) => void;
 }
 
 function formatSslBadge(proxy: ProxyHost) {
@@ -82,7 +80,6 @@ export function ProxyDirectory({
   cached,
   fetchedAt,
   onUpdateMeta,
-  onQuickTask,
 }: ProxyDirectoryProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
@@ -235,8 +232,8 @@ export function ProxyDirectory({
       )}
 
       {loading ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
             <div
               key={i}
               className="h-32 animate-pulse rounded-2xl border border-slate-800/80 bg-slate-900/50"
@@ -251,7 +248,7 @@ export function ProxyDirectory({
           </p>
         </div>
       ) : viewMode === "cards" ? (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((proxy) => {
             const dot = statusDot(proxy);
             const target = `${proxy.forward_scheme}://${proxy.forward_host}:${proxy.forward_port}`;
@@ -353,15 +350,6 @@ export function ProxyDirectory({
                     <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => onQuickTask(proxy)}
-                        title="Create action item for this service"
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-indigo-500/50 hover:bg-indigo-500/10 hover:text-indigo-200"
-                      >
-                        <Plus className="h-3 w-3" />
-                        Task
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => setEditingProxy(proxy)}
                         aria-label={`Edit ${title}`}
                         className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
@@ -446,13 +434,6 @@ export function ProxyDirectory({
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => onQuickTask(proxy)}
-                          className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200"
-                        >
-                          + Task
-                        </button>
                         <button
                           type="button"
                           onClick={() => setEditingProxy(proxy)}

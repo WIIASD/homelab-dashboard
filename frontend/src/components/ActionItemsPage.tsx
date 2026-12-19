@@ -1,0 +1,475 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CircleDot,
+  ExternalLink,
+  MessageSquare,
+  RefreshCw,
+  Search,
+} from "lucide-react";
+import { fetchIssueDetail } from "../api";
+import type { ActionItem, ActionItemDetailResponse, IssueLabel } from "../types";
+import { MarkdownView } from "./MarkdownView";
+import { StatusBanner } from "./StatusBanner";
+
+interface ActionItemsPageProps {
+  items: ActionItem[];
+  labels: IssueLabel[];
+  loading: boolean;
+  configured: boolean;
+  repo: string | null;
+  repoUrl: string | null;
+  error: string | null;
+  stateFilter: "open" | "closed";
+  selectedLabel: string | null;
+  issueQuery: string;
+  selectedIssueNumber: number | null;
+  refreshing: boolean;
+  onStateFilterChange: (state: "open" | "closed") => void;
+  onLabelFilterChange: (label: string | null) => void;
+  onIssueQueryChange: (q: string) => void;
+  onSelectIssue: (number: number | null) => void;
+  onRefresh: () => void;
+}
+
+function relativeTime(iso: string): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const diffSec = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.round(diffHr / 24);
+  return `${diffDays}d ago`;
+}
+
+function formatDate(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString();
+}
+
+export function ActionItemsPage({
+  items,
+  labels,
+  loading,
+  configured,
+  repo,
+  repoUrl,
+  error,
+  stateFilter,
+  selectedLabel,
+  issueQuery,
+  selectedIssueNumber,
+  refreshing,
+  onStateFilterChange,
+  onLabelFilterChange,
+  onIssueQueryChange,
+  onSelectIssue,
+  onRefresh,
+}: ActionItemsPageProps) {
+  const [detail, setDetail] = useState<ActionItemDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedIssueNumber === null) {
+      setDetail(null);
+      setDetailError(null);
+      return;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    fetchIssueDetail(selectedIssueNumber)
+      .then((data) => {
+        if (!cancelled) setDetail(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDetail(null);
+          setDetailError(err instanceof Error ? err.message : "Failed to load issue details");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedIssueNumber]);
+
+  if (selectedIssueNumber !== null) {
+    const issue = detail?.item;
+    const isClosed = issue?.state === "closed";
+
+    return (
+      <div className="mx-auto max-w-4xl space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onSelectIssue(null)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Action Items
+          </button>
+
+          {issue?.html_url && (
+            <a
+              href={issue.html_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+            >
+              Open in GitHub
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+
+        {detailLoading ? (
+          <div className="space-y-4">
+            <div className="h-24 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+            <div className="h-52 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+          </div>
+        ) : detailError ? (
+          <StatusBanner tone="warning" title="Could not load action item" message={detailError} />
+        ) : issue ? (
+          <>
+            {/* Issue Header */}
+            <header className="space-y-3 border-b border-slate-800 pb-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <h2 className="text-2xl font-semibold tracking-tight text-slate-100">
+                  {issue.title}{" "}
+                  <span className="font-mono text-xl font-normal text-slate-500">
+                    #{issue.number}
+                  </span>
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${
+                    isClosed
+                      ? "border-purple-500/40 bg-purple-500/15 text-purple-200"
+                      : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                  }`}
+                >
+                  {isClosed ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <CircleDot className="h-3.5 w-3.5" />
+                  )}
+                  {issue.state}
+                </span>
+
+                <span>
+                  {issue.author && (
+                    <>
+                      <span className="font-semibold text-slate-200">{issue.author}</span> opened
+                      this{" "}
+                    </>
+                  )}
+                  <span title={formatDate(issue.created_at)}>{relativeTime(issue.created_at)}</span>
+                  {" · "}
+                  updated {relativeTime(issue.updated_at)}
+                  {" · "}
+                  {detail?.comments.length ?? 0} comment
+                  {(detail?.comments.length ?? 0) === 1 ? "" : "s"}
+                </span>
+              </div>
+
+              {issue.labels.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {issue.labels.map((lbl) => (
+                    <span
+                      key={lbl.name}
+                      className="rounded-full border px-2.5 py-0.5 text-xs font-medium"
+                      style={{
+                        borderColor: `#${lbl.color}66`,
+                        backgroundColor: `#${lbl.color}24`,
+                        color: "#f1f5f9",
+                      }}
+                    >
+                      {lbl.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </header>
+
+            {/* Body Card */}
+            <article className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75">
+              <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5 text-xs text-slate-400">
+                <span>
+                  <span className="font-semibold text-slate-200">{issue.author ?? "Author"}</span>{" "}
+                  <span className="ml-1 text-slate-500">
+                    commented {formatDate(issue.created_at)}
+                  </span>
+                </span>
+                <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
+                  Read-only
+                </span>
+              </div>
+              <div className="p-5">
+                <MarkdownView content={issue.body} />
+              </div>
+            </article>
+
+            {/* Comments Timeline */}
+            <section className="space-y-3">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-300">
+                <MessageSquare className="h-4 w-4 text-slate-400" />
+                Comments ({detail?.comments.length ?? 0})
+              </h3>
+
+              {detail && detail.comments.length > 0 ? (
+                detail.comments.map((comment) => (
+                  <article
+                    key={comment.id}
+                    className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65"
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                      <span>
+                        <span className="font-semibold text-slate-200">{comment.author}</span>{" "}
+                        <span className="ml-1 text-slate-500">
+                          {formatDate(comment.created_at)}
+                        </span>
+                      </span>
+                      <a
+                        href={comment.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-slate-500 hover:text-indigo-300"
+                        aria-label="Open comment on GitHub"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
+                    <div className="p-4">
+                      <MarkdownView content={comment.body} />
+                    </div>
+                  </article>
+                ))
+              ) : (
+                <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 px-4 py-6 text-center text-xs text-slate-500">
+                  No comments yet. Add notes or close this item directly in GitHub.
+                </div>
+              )}
+            </section>
+          </>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+            Action Items
+            <span className="ml-2 rounded-full bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-300">
+              {items.length}
+            </span>
+          </h2>
+          <p className="text-xs text-slate-400">
+            Read-only view of homelab issues from{" "}
+            {repo && repoUrl ? (
+              <a
+                href={`${repoUrl}/issues`}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-indigo-300 hover:underline"
+              >
+                {repo}
+              </a>
+            ) : (
+              "GitHub"
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+
+          {repoUrl && (
+            <a
+              href={`${repoUrl}/issues`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+            >
+              Open Issues on GitHub
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <StatusBanner
+          tone="info"
+          title={
+            configured ? "Action items temporarily unavailable" : "GitHub Issues not configured"
+          }
+          message={error}
+        />
+      )}
+
+      {/* GitHub-style list container */}
+      <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75">
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
+          <div className="flex items-center gap-2">
+            {(["open", "closed"] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => onStateFilterChange(st)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium capitalize transition ${
+                  stateFilter === st
+                    ? "bg-slate-800 text-slate-100"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {st === "open" ? (
+                  <CircleDot className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-purple-400" />
+                )}
+                {st}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={issueQuery}
+              onChange={(e) => onIssueQueryChange(e.target.value)}
+              placeholder="Search issues..."
+              aria-label="Search action items"
+              className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
+            />
+          </div>
+        </div>
+
+        {/* Label filters */}
+        {labels.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 border-b border-slate-800/80 bg-slate-950/40 px-4 py-2.5">
+            {labels.map((lbl) => (
+              <button
+                key={lbl.name}
+                type="button"
+                onClick={() => onLabelFilterChange(selectedLabel === lbl.name ? null : lbl.name)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                  selectedLabel === lbl.name
+                    ? "border-indigo-400/70 bg-indigo-500/20 text-indigo-100"
+                    : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {lbl.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Issue rows */}
+        {loading ? (
+          <div className="divide-y divide-slate-800/70">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-16 animate-pulse bg-slate-900/40" />
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <div className="px-6 py-12 text-center">
+            <p className="text-sm font-medium text-slate-300">
+              {error ? "Waiting for GitHub connection" : `No ${stateFilter} action items`}
+            </p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-slate-800/80">
+            {items.map((item) => {
+              const isClosed = item.state === "closed";
+              return (
+                <li
+                  key={item.number}
+                  className="group flex items-start justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-800/40"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectIssue(item.number)}
+                    className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                  >
+                    {isClosed ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-purple-400" />
+                    ) : (
+                      <CircleDot className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-100 group-hover:text-indigo-300">
+                          {item.title}
+                        </span>
+                        {item.labels.map((lbl) => (
+                          <span
+                            key={lbl.name}
+                            className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              borderColor: `#${lbl.color}55`,
+                              backgroundColor: `#${lbl.color}22`,
+                              color: "#e2e8f0",
+                            }}
+                          >
+                            {lbl.name}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="mt-1 font-mono text-[11px] text-slate-500">
+                        #{item.number} · updated {relativeTime(item.updated_at)}
+                        {item.author ? ` · by ${item.author}` : ""}
+                      </p>
+                    </div>
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-3 pt-0.5">
+                    {item.comments > 0 && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400">
+                        <MessageSquare className="h-3 w-3" />
+                        {item.comments}
+                      </span>
+                    )}
+                    <a
+                      href={item.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`Open issue #${item.number} on GitHub`}
+                      className="rounded-lg p-1 text-slate-500 transition hover:bg-slate-800 hover:text-indigo-300"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

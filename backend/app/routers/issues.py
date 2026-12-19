@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.models import (
     ActionItem,
+    ActionItemDetailResponse,
     ActionItemListResponse,
     CreateActionItemRequest,
     IssueLabel,
@@ -66,6 +67,23 @@ async def list_labels(request: Request) -> list[IssueLabel]:
         return await github_client.list_labels()
     except GitHubClientError:
         return []
+
+
+@router.get("/{number}", response_model=ActionItemDetailResponse)
+async def get_issue_detail(number: int, request: Request) -> ActionItemDetailResponse:
+    settings = request.app.state.settings
+    github_client = request.app.state.github_client
+    try:
+        item, comments = await github_client.get_issue_detail(number)
+    except GitHubClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    return ActionItemDetailResponse(
+        item=item,
+        comments=comments,
+        repo=settings.github_issues_repo,
+        repo_url=github_client.repo_url,
+    )
 
 
 @router.post("", response_model=ActionItem, status_code=status.HTTP_201_CREATED)
