@@ -18,10 +18,17 @@ services:
       - PORTAINER_ENV_FILE=/run/secrets/portainer.env
       - PORTAINER_WEB_URL=${PORTAINER_WEB_URL:-}
       - PORTAINER_ENDPOINT_ID=${PORTAINER_ENDPOINT_ID:-}
+      - TRUENAS_ENV_FILE=/run/secrets/truenas.env
+      - TRUENAS_WEB_URL=${TRUENAS_WEB_URL:-}
+      - TRUENAS_PROXMOX_VMID=${TRUENAS_PROXMOX_VMID:-}
+      - HOST_PROC_MEMINFO_PATH=/host/proc/meminfo
+      - HOST_PROXMOX_VMID=${HOST_PROXMOX_VMID:-}
       - DATA_DIR=/data
     volumes:
       - ./data:/data
+      - /proc/meminfo:/host/proc/meminfo:ro
       - ${NPM_ENV_PATH:-./npm.env}:/run/secrets/npm.env:ro
       - ${GITHUB_ENV_PATH:-./github.env}:/run/secrets/github.env:ro
       - ${PROXMOX_ENV_PATH:-./proxmox.env}:/run/secrets/proxmox.env:ro
       - ${PORTAINER_ENV_PATH:-./portainer.env}:/run/secrets/portainer.env:ro
+      - ${TRUENAS_ENV_PATH:-./truenas.env}:/run/secrets/truenas.env:ro

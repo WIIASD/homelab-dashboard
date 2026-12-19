@@ -69,6 +69,11 @@ jobs:
             -e PROXMOX_TOKEN_SECRET=mock-pve-secret \
             -e PORTAINER_URL=http://127.0.0.1:18104 \
             -e PORTAINER_API_KEY=mock-port-key \
+            -e TRUENAS_URL=http://127.0.0.1:18105 \
+            -e TRUENAS_API_KEY=mock-tn-key \
+            -e TRUENAS_PROXMOX_VMID=101 \
+            -e HOST_PROC_MEMINFO_PATH=/proc/meminfo \
+            -e HOST_PROXMOX_VMID=100 \
             homelab-dashboard:ci \
             uvicorn app.main:app --host 127.0.0.1 --port 18000
           trap 'docker rm -f homelab-ci || true' EXIT

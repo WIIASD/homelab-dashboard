@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.models import ContainerLogsResponse, ContainerSummary, PortainerContainerListResponse
+from app.models import (
+    ContainerActionResponse,
+    ContainerLogsResponse,
+    ContainerSummary,
+    PortainerContainerListResponse,
+)
 from app.services.portainer_client import PortainerClientError
 
 router = APIRouter(prefix="/portainer", tags=["portainer"])
@@ -66,4 +73,24 @@ async def get_container_logs(
         lines=lines,
         tail=clamped_tail,
         error=None,
+    )
+
+
+@router.post("/containers/{container_id}/{action}", response_model=ContainerActionResponse)
+async def perform_container_action(
+    container_id: str,
+    action: Literal["start", "stop", "restart"],
+    request: Request,
+) -> ContainerActionResponse:
+    client = request.app.state.portainer_client
+    try:
+        message = await client.perform_container_action(container_id=container_id, action=action)
+    except PortainerClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    return ContainerActionResponse(
+        container_id=container_id,
+        action=action,
+        status="ok",
+        message=message,
     )

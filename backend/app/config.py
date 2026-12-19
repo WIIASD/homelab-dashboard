@@ -96,6 +96,10 @@ def normalize_portainer_base_url(url: str | None) -> str | None:
     return _strip_suffix(url, "/api")
 
 
+def normalize_truenas_base_url(url: str | None) -> str | None:
+    return _strip_suffix(url, "/api/v2.0")
+
+
 def _resolve_verify_ssl(
     sources: list[Mapping[str, str]], insecure_key: str, verify_key: str
 ) -> bool:
@@ -131,6 +135,16 @@ class Settings:
     portainer_verify_ssl: bool = True
     portainer_web_url: str | None = None
 
+    truenas_url: str | None = None
+    truenas_api_key: str | None = None
+    truenas_verify_ssl: bool = True
+    truenas_web_url: str | None = None
+    truenas_proxmox_vmid: int | None = None
+    truenas_cache_ttl_seconds: int = 30
+
+    host_proc_meminfo_path: Path | None = None
+    host_proxmox_vmid: int | None = None
+
     data_dir: Path = Path("./data")
     static_dir: Path = Path("/app/static")
 
@@ -154,6 +168,10 @@ class Settings:
     @property
     def portainer_configured(self) -> bool:
         return bool(self.portainer_url) and bool(self.portainer_api_key)
+
+    @property
+    def truenas_configured(self) -> bool:
+        return bool(self.truenas_url) and bool(self.truenas_api_key)
 
     @property
     def db_path(self) -> Path:
@@ -180,6 +198,11 @@ class Settings:
                 "base_url": self.portainer_url,
                 "web_url": self.portainer_web_url or self.portainer_url,
             },
+            "truenas": {
+                "configured": self.truenas_configured,
+                "base_url": self.truenas_url,
+                "web_url": self.truenas_web_url or self.truenas_url,
+            },
         }
 
 
@@ -189,11 +212,13 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     github_file_vars = parse_env_file(environ.get("GITHUB_ENV_FILE"))
     proxmox_file_vars = parse_env_file(environ.get("PROXMOX_ENV_FILE"))
     portainer_file_vars = parse_env_file(environ.get("PORTAINER_ENV_FILE"))
+    truenas_file_vars = parse_env_file(environ.get("TRUENAS_ENV_FILE"))
 
     npm_sources: list[Mapping[str, str]] = [environ, npm_file_vars]
     github_sources: list[Mapping[str, str]] = [environ, github_file_vars]
     proxmox_sources: list[Mapping[str, str]] = [environ, proxmox_file_vars]
     portainer_sources: list[Mapping[str, str]] = [environ, portainer_file_vars]
+    truenas_sources: list[Mapping[str, str]] = [environ, truenas_file_vars]
 
     npm_base_url = normalize_npm_base_url(
         _first_value(npm_sources, ("NPM_BASE_URL", "NPM_URL", "NPM_API_URL", "NPM_HOST"))
@@ -241,6 +266,27 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     )
     portainer_web_url = _first_value(portainer_sources, ("PORTAINER_WEB_URL",)) or portainer_url
 
+    truenas_url = normalize_truenas_base_url(
+        _first_value(truenas_sources, ("TRUE_NAS_ENDPOINT", "TRUENAS_URL", "TRUENAS_BASE_URL"))
+    )
+    truenas_api_key = _clean_secret(
+        _first_value(truenas_sources, ("TRUE_NAS_API_KEY", "TRUENAS_API_KEY"))
+    )
+    truenas_verify_ssl = _resolve_verify_ssl(
+        truenas_sources, "TRUENAS_INSECURE", "TRUENAS_VERIFY_SSL"
+    )
+    truenas_web_url = _first_value(truenas_sources, ("TRUENAS_WEB_URL",)) or truenas_url
+    truenas_proxmox_vmid = _parse_optional_int(
+        _first_value(truenas_sources, ("TRUENAS_PROXMOX_VMID",))
+    )
+    truenas_cache_ttl_seconds = _parse_int(
+        _first_value(truenas_sources, ("TRUENAS_CACHE_TTL_SECONDS",)), default=30
+    )
+
+    meminfo_raw = _first_value([environ], ("HOST_PROC_MEMINFO_PATH",))
+    host_proc_meminfo_path = Path(meminfo_raw) if meminfo_raw else None
+    host_proxmox_vmid = _parse_optional_int(_first_value([environ], ("HOST_PROXMOX_VMID",)))
+
     data_dir = Path(_first_value([environ], ("DATA_DIR",)) or "./data")
     static_dir = Path(_first_value([environ], ("STATIC_DIR",)) or "/app/static")
 
@@ -265,6 +311,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         portainer_endpoint_id=portainer_endpoint_id,
         portainer_verify_ssl=portainer_verify_ssl,
         portainer_web_url=portainer_web_url,
+        truenas_url=truenas_url,
+        truenas_api_key=truenas_api_key,
+        truenas_verify_ssl=truenas_verify_ssl,
+        truenas_web_url=truenas_web_url,
+        truenas_proxmox_vmid=truenas_proxmox_vmid,
+        truenas_cache_ttl_seconds=truenas_cache_ttl_seconds,
+        host_proc_meminfo_path=host_proc_meminfo_path,
+        host_proxmox_vmid=host_proxmox_vmid,
         data_dir=data_dir,
         static_dir=static_dir,
     )

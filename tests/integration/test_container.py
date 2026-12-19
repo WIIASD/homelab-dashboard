@@ -262,6 +262,21 @@ def make_proxmox_handler():
                                 "maxdisk": 200 * 1024**3,
                                 "uptime": 50000,
                             },
+                            {
+                                "type": "qemu",
+                                "vmid": 101,
+                                "name": "truenas",
+                                "node": "pve1",
+                                "status": "running",
+                                "template": 0,
+                                "cpu": 0.02,
+                                "maxcpu": 4,
+                                "mem": 7 * 1024**3,
+                                "maxmem": 8 * 1024**3,
+                                "disk": 0,
+                                "maxdisk": 40 * 1024**3,
+                                "uptime": 90000,
+                            },
                         ]
                     },
                 )
@@ -357,6 +372,15 @@ def make_proxmox_handler():
                     {"data": [{"name": "current", "description": "You are here!"}]},
                 )
                 return
+            if self.path == "/api2/json/nodes/pve1/qemu/101/status/current":
+                self._send_json(200, {"data": {"pid": 1011, "qmpstatus": "running"}})
+                return
+            if self.path == "/api2/json/nodes/pve1/qemu/101/config":
+                self._send_json(200, {"data": {"cores": 4, "memory": "8192"}})
+                return
+            if self.path == "/api2/json/nodes/pve1/qemu/101/snapshot":
+                self._send_json(200, {"data": [{"name": "current"}]})
+                return
             self._send_json(404, {"data": None})
 
     return ProxmoxHandler
@@ -414,7 +438,109 @@ def make_portainer_handler():
                 return
             self._send_json(404, {"message": "not found"})
 
+        def do_POST(self) -> None:
+            if self.path.endswith(("/start", "/stop", "/restart")):
+                self.send_response(204)
+                self.end_headers()
+                return
+            self._send_json(404, {"message": "not found"})
+
     return PortainerHandler
+
+
+def make_truenas_handler():
+    class TrueNasHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path == "/api/v2.0/system/info":
+                self._send_json(
+                    200,
+                    {
+                        "version": "TrueNAS-13.0-U6.1",
+                        "hostname": "nas.local",
+                        "physmem": 8 * 1024**3,
+                        "uptime": "100 days",
+                        "loadavg": [0.2, 0.1, 0.1],
+                    },
+                )
+                return
+            if self.path == "/api/v2.0/pool":
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "name": "tank",
+                            "status": "ONLINE",
+                            "healthy": True,
+                            "scan": {"function": "SCRUB", "state": "FINISHED", "errors": 0},
+                        }
+                    ],
+                )
+                return
+            if self.path == "/api/v2.0/pool/dataset":
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "id": "tank",
+                            "used": {"parsed": 750},
+                            "available": {"parsed": 250},
+                            "compression": {"value": "LZ4"},
+                        }
+                    ],
+                )
+                return
+            if self.path == "/api/v2.0/alert/list":
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "id": "a1",
+                            "level": "CRITICAL",
+                            "dismissed": False,
+                            "formatted": "Mock cert expired",
+                        }
+                    ],
+                )
+                return
+            if self.path == "/api/v2.0/sharing/smb":
+                self._send_json(
+                    200, [{"name": "tank", "path": "/mnt/tank", "enabled": True}]
+                )
+                return
+            self._send_json(200, [])
+
+        def do_POST(self) -> None:
+            if self.path == "/api/v2.0/reporting/get_data":
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "name": "memory",
+                            "legend": ["memory-free_value", "memory-wired_value"],
+                            "data": [[512 * 1024**2, 6 * 1024**3], [0.0, 0.0]],
+                        },
+                        {
+                            "name": "arcsize",
+                            "legend": ["cache_size-arc_value"],
+                            "data": [[5 * 1024**3], [None]],
+                        },
+                    ],
+                )
+                return
+            self._send_json(404, {"message": "not found"})
+
+    return TrueNasHandler
 
 
 def http_json(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, Any]:
@@ -445,7 +571,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
 
     code, health = http_json(f"{base_url}/api/health")
     assert code == 200
-    for key in ("npm", "github", "proxmox", "portainer"):
+    for key in ("npm", "github", "proxmox", "portainer", "truenas"):
         assert health[key]["configured"] is True
 
     code, proxies = http_json(f"{base_url}/api/proxies")
@@ -510,6 +636,10 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert pve["nodes"][0]["node"] == "pve1"
     assert pve["nodes"][0]["cpu_percent"] == 8.0
     assert pve["guests"][0]["name"] == "main-server"
+    assert pve["guests"][0]["memory_breakdown"]["source"] == "linux_proc"
+    assert pve["guests"][1]["name"] == "truenas"
+    assert pve["guests"][1]["memory_breakdown"]["source"] == "truenas_zfs"
+    assert pve["guests"][1]["truenas_summary"]["pools"][0]["name"] == "tank"
 
     code, node_detail = http_json(f"{base_url}/api/proxmox/nodes/pve1")
     assert code == 200
@@ -523,13 +653,23 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert vm_detail["disks"][0]["key"] == "scsi0"
     assert vm_detail["snapshots"] == []
 
-    # Portainer containers, per-container URL & logs
+    code, tn_detail = http_json(f"{base_url}/api/proxmox/nodes/pve1/qemu/101")
+    assert code == 200
+    assert tn_detail["truenas"]["pools"][0]["used_percent"] == 75.0
+    assert tn_detail["truenas"]["critical_alerts"] == 1
+    assert tn_detail["memory_breakdown"]["cached_label"] == "ZFS ARC"
+
+    # Portainer containers, per-container URL, logs & lifecycle action
     code, ctrs = http_json(f"{base_url}/api/portainer/containers")
     assert code == 200
     assert ctrs["error"] is None
     assert ctrs["summary"]["running"] == 1
     cid = ctrs["items"][0]["id"]
     assert f"/#!/2/docker/containers/{cid}" in (ctrs["items"][0]["portainer_url"] or "")
+
+    code, restart = http_json(f"{base_url}/api/portainer/containers/{cid}/restart", method="POST")
+    assert code == 200
+    assert restart["status"] == "ok"
 
     code, logs = http_json(f"{base_url}/api/portainer/containers/{cid}/logs?tail=50")
     assert code == 200
@@ -546,12 +686,14 @@ def main() -> None:
     gh_port = int(os.environ.get("MOCK_GH_PORT", "18102"))
     pve_port = int(os.environ.get("MOCK_PVE_PORT", "18103"))
     port_port = int(os.environ.get("MOCK_PORTAINER_PORT", "18104"))
+    tn_port = int(os.environ.get("MOCK_TRUENAS_PORT", "18105"))
 
     servers = [
         ThreadingHTTPServer(("127.0.0.1", npm_port), make_npm_handler(state)),
         ThreadingHTTPServer(("127.0.0.1", gh_port), make_github_handler(state)),
         ThreadingHTTPServer(("127.0.0.1", pve_port), make_proxmox_handler()),
         ThreadingHTTPServer(("127.0.0.1", port_port), make_portainer_handler()),
+        ThreadingHTTPServer(("127.0.0.1", tn_port), make_truenas_handler()),
     ]
     for srv in servers:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -568,6 +710,12 @@ def main() -> None:
                 "UVICORN_BIN", str(repo_root / "backend" / ".venv" / "bin" / "uvicorn")
             )
             tmp_ctx = tempfile.TemporaryDirectory()
+            meminfo_file = Path(tmp_ctx.name) / "meminfo"
+            meminfo_file.write_text(
+                "MemTotal: 16000000 kB\nMemFree: 1000000 kB\nMemAvailable: 9000000 kB\n"
+                "Buffers: 500000 kB\nCached: 7000000 kB\nSReclaimable: 500000 kB\n",
+                encoding="utf-8",
+            )
             env = {
                 **os.environ,
                 "NPM_BASE_URL": f"http://127.0.0.1:{npm_port}",
@@ -582,6 +730,11 @@ def main() -> None:
                 "PROXMOX_TOKEN_SECRET": "mock-pve-secret",
                 "PORTAINER_URL": f"http://127.0.0.1:{port_port}",
                 "PORTAINER_API_KEY": "mock-port-key",
+                "TRUENAS_URL": f"http://127.0.0.1:{tn_port}",
+                "TRUENAS_API_KEY": "mock-tn-key",
+                "TRUENAS_PROXMOX_VMID": "101",
+                "HOST_PROC_MEMINFO_PATH": str(meminfo_file),
+                "HOST_PROXMOX_VMID": "100",
                 "DATA_DIR": tmp_ctx.name,
                 "STATIC_DIR": str(static_dir),
             }

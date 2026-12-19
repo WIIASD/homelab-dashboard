@@ -15,12 +15,15 @@ Four focused tabs synced with the URL hash:
   - Dedicated GitHub-Issues-style page backed by a private GitHub repository (reachable even when your server is down).
   - Filters out pull requests automatically; supports Open/Closed tabs, label filtering, and keyword search.
   - Click any issue to open a full detail view with XSS-safe rendered Markdown (headings, checklists, code blocks, links) and the full comments timeline.
-- **Server Status (`#/server`) — Proxmox Monitoring & Drill-Down**
+- **Server Status (`#/server`) — Proxmox + TrueNAS Monitoring & Real vs. Cached Memory**
   - Live CPU, memory, root disk, swap, load average, and uptime monitoring for your Proxmox host and VMs/LXCs (templates filtered out), with a 15-second auto-refresh toggle and Proxmox Web UI shortcut.
+  - **Real vs. Cached stacked memory bars**: reads Linux `/proc/meminfo` (bind-mounted read-only) for the host VM (`Apps` vs `Page Cache`) and TrueNAS Reporting API (`Services` vs `ZFS ARC`).
+  - **Integrated TrueNAS live status**: displays pool health/usage %, active alerts, and scrub state on the TrueNAS VM card and full details (pools, alerts, SMB/NFS shares, Web UI shortcut) inside the VM detail page.
   - Click any **host machine** to inspect storage pools, physical disks (with SMART health), network interfaces, kernel, and CPU specs.
   - Click any **VM/LXC** to inspect BIOS/boot settings, CPU/memory config, attached disks, network adapters, PCI/USB passthrough, runtime status, and snapshots.
-- **Containers (`#/containers`) — Portainer Health & Logs**
+- **Containers (`#/containers`) — Portainer Health, Controls & Logs**
   - Highlights restarting/unhealthy containers first, with search, status filters, stack badges, deduplicated published ports, and **per-container deep links** straight into Portainer.
+  - Inline **Start / Stop / Restart** controls with two-step confirmation for Stop/Restart (and extra warning for `homelab-dashboard` / `portainer`).
   - Built-in Docker log viewer with multiplexed stdout/stderr demuxing, ANSI stripping, tail selector (`100` / `250` / `500`), timestamps toggle, stream & keyword filtering, and copy button.
 - **Build-Time Testing & Single-Container Packaging**
   - Multi-stage `Dockerfile` runs frontend typecheck + Vitest tests and backend pytest unit tests during `docker build`, then copies only production artifacts into a slim runtime image.
@@ -51,6 +54,12 @@ All personal hostnames, repos, and credentials are supplied at runtime via envir
 | `PORTAINER_WEB_URL` | Shortcut link URL for Portainer Web UI | `PORTAINER_URL` |
 | `PORTAINER_ENV_FILE` | Optional path to a mounted `.env` file providing Portainer variables | — |
 | `PORTAINER_VERIFY_SSL` | Set `false` for self-signed TLS certificates | `true` |
+| `TRUENAS_URL` / `TRUENAS_API_KEY` | TrueNAS API v2.0 base URL and Bearer API key | — |
+| `TRUENAS_WEB_URL` | Shortcut link URL for TrueNAS Web UI | `TRUENAS_URL` |
+| `TRUENAS_PROXMOX_VMID` | Proxmox VMID to enrich with TrueNAS status & ZFS ARC memory | — |
+| `TRUENAS_ENV_FILE` | Optional path to a mounted `.env` file providing TrueNAS variables | — |
+| `HOST_PROC_MEMINFO_PATH` | Optional read-only path to host `/proc/meminfo` (e.g. `/host/proc/meminfo`) | — |
+| `HOST_PROXMOX_VMID` | Proxmox VMID to enrich with Linux real vs. page-cache memory | — |
 | `DATA_DIR` | Directory for `dashboard.db` SQLite metadata | `./data` |
 
 ## Local Development

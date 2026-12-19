@@ -306,3 +306,47 @@ class PortainerClient:
             )
 
         return demux_docker_logs(resp.content, has_timestamps=timestamps), clamped_tail
+
+    async def perform_container_action(
+        self,
+        container_id: str,
+        action: Literal["start", "stop", "restart"],
+    ) -> str:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        if not _CONTAINER_ID_RE.match(container_id):
+            raise PortainerClientError("Invalid container identifier", 400)
+
+        if action not in ("start", "stop", "restart"):
+            raise PortainerClientError("Unsupported container action", 400)
+
+        async with httpx.AsyncClient(
+            verify=self.settings.portainer_verify_ssl,
+            timeout=30.0,
+            transport=self._transport,
+        ) as client:
+            endpoint_id = await self._resolve_endpoint_id(client)
+            try:
+                resp = await client.post(
+                    f"{self.settings.portainer_url}/api/endpoints/{endpoint_id}"
+                    f"/docker/containers/{container_id}/{action}",
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+        if resp.status_code == 204:
+            past = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
+            return f"Container {past}."
+        if resp.status_code == 304:
+            return f"Container is already in the requested state for '{action}'."
+        if resp.status_code == 404:
+            raise PortainerClientError(f"Container '{container_id}' not found", 404)
+        if resp.status_code in (401, 403):
+            raise PortainerClientError("Portainer API authentication failed", 502)
+        raise PortainerClientError(
+            f"Portainer {action} request failed (HTTP {resp.status_code})", 502
+        )

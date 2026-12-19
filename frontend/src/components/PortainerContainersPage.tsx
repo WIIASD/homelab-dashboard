@@ -5,11 +5,15 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Play,
   RefreshCw,
+  RotateCw,
   Search,
+  Square,
   Terminal,
+  X,
 } from "lucide-react";
-import { fetchContainerLogs } from "../api";
+import { fetchContainerLogs, performContainerAction } from "../api";
 import type {
   ContainerLogLine,
   ContainerSummary,
@@ -19,6 +23,7 @@ import { StatusBanner } from "./StatusBanner";
 
 type ContainerFilter = "all" | "running" | "attention" | "stopped";
 type StreamFilter = "all" | "stdout" | "stderr";
+type PendingConfirm = { id: string; action: "stop" | "restart" } | null;
 
 interface PortainerContainersPageProps {
   containers: PortainerContainer[];
@@ -31,6 +36,8 @@ interface PortainerContainersPageProps {
   refreshing: boolean;
   onRefresh: () => void;
 }
+
+const SELF_PROTECTED = new Set(["homelab-dashboard", "portainer"]);
 
 function stateBadge(container: PortainerContainer) {
   if (container.needs_attention) {
@@ -72,6 +79,13 @@ export function PortainerContainersPage({
   const [logsError, setLogsError] = useState<string | null>(null);
   const [copiedLogs, setCopiedLogs] = useState(false);
 
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
+  const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
   const filteredContainers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return containers.filter((c) => {
@@ -79,13 +93,7 @@ export function PortainerContainersPage({
       if (filter === "attention" && !c.needs_attention) return false;
       if (filter === "stopped" && (c.state === "running" || c.state === "restarting")) return false;
       if (!q) return true;
-      const hay = [
-        c.name,
-        c.image,
-        c.stack ?? "",
-        c.status,
-        ...formatPorts(c),
-      ]
+      const hay = [c.name, c.image, c.stack ?? "", c.status, ...formatPorts(c)]
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
@@ -115,6 +123,30 @@ export function PortainerContainersPage({
       loadLogs(selected, tail, timestamps);
     }
   }, [selected, tail, timestamps]);
+
+  const executeAction = async (
+    container: PortainerContainer,
+    action: "start" | "stop" | "restart",
+  ) => {
+    setPendingConfirm(null);
+    setBusyAction({ id: container.id, action });
+    setActionNotice(null);
+    try {
+      const res = await performContainerAction(container.id, action);
+      setActionNotice({ tone: "ok", text: `${container.name}: ${res.message}` });
+      onRefresh();
+      if (selected?.id === container.id) {
+        loadLogs(container, tail, timestamps);
+      }
+    } catch (err) {
+      setActionNotice({
+        tone: "error",
+        text: `${container.name}: ${err instanceof Error ? err.message : `Failed to ${action}`}`,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const visibleLogs = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
@@ -176,6 +208,27 @@ export function PortainerContainersPage({
           )}
         </div>
       </div>
+
+      {actionNotice && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+            actionNotice.tone === "ok"
+              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+              : "border-rose-500/35 bg-rose-500/10 text-rose-200"
+          }`}
+        >
+          <span>{actionNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            aria-label="Dismiss notice"
+            className="rounded p-0.5 hover:bg-white/10"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Summary pills */}
       <div className="flex flex-wrap items-center gap-2">
@@ -247,6 +300,12 @@ export function PortainerContainersPage({
             filteredContainers.map((container) => {
               const active = selected?.id === container.id;
               const ports = formatPorts(container);
+              const isRunning =
+                container.state === "running" || container.state === "restarting";
+              const isBusy = busyAction?.id === container.id;
+              const confirming =
+                pendingConfirm?.id === container.id ? pendingConfirm.action : null;
+
               return (
                 <article
                   key={container.id}
@@ -294,7 +353,7 @@ export function PortainerContainersPage({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setSelected(container)}
@@ -322,6 +381,83 @@ export function PortainerContainersPage({
                         </a>
                       )}
                     </div>
+                  </div>
+
+                  {/* Lifecycle Controls */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-2.5">
+                    {confirming ? (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="font-medium text-amber-200">
+                          {confirming === "stop" ? "Stop" : "Restart"} {container.name}?
+                          {SELF_PROTECTED.has(container.name) ? " (May interrupt UI)" : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => executeAction(container, confirming)}
+                          disabled={isBusy}
+                          className="rounded-md bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm(null)}
+                          className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        {isRunning ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setPendingConfirm({ id: container.id, action: "restart" })
+                              }
+                              aria-label={`Restart ${container.name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950/60 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-40"
+                            >
+                              <RotateCw
+                                className={`h-3 w-3 ${
+                                  isBusy && busyAction?.action === "restart" ? "animate-spin" : ""
+                                }`}
+                              />
+                              Restart
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setPendingConfirm({ id: container.id, action: "stop" })
+                              }
+                              aria-label={`Stop ${container.name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950/60 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-40"
+                            >
+                              <Square className="h-2.5 w-2.5" />
+                              Stop
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => executeAction(container, "start")}
+                            aria-label={`Start ${container.name}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-40"
+                          >
+                            <Play className="h-3 w-3" />
+                            {isBusy && busyAction?.action === "start" ? "Starting..." : "Start"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {container.short_id}
+                    </span>
                   </div>
                 </article>
               );

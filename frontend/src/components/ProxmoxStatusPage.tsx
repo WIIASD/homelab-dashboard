@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ChevronRight,
   Cpu,
   Database,
   ExternalLink,
+  FolderOpen,
   HardDrive,
   Network,
   RefreshCw,
@@ -14,10 +16,12 @@ import {
 } from "lucide-react";
 import { fetchProxmoxGuestDetail, fetchProxmoxNodeDetail } from "../api";
 import type {
+  MemoryBreakdown,
   ProxmoxGuest,
   ProxmoxGuestDetailResponse,
   ProxmoxNode,
   ProxmoxNodeDetailResponse,
+  TrueNasSummary,
 } from "../types";
 import { StatusBanner } from "./StatusBanner";
 
@@ -95,6 +99,63 @@ function MetricBar({
   );
 }
 
+function StackedMemoryBar({ breakdown }: { breakdown: MemoryBreakdown }) {
+  const usedW = Math.max(0, Math.min(100, breakdown.used_percent));
+  const cachedW = Math.max(0, Math.min(100 - usedW, breakdown.cached_percent));
+  const usedCls = barColor(breakdown.used_percent);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+        <span className="font-medium text-slate-300">Memory (Real vs. Cache)</span>
+        <span className="font-mono text-[11px] text-slate-400">
+          <span className="font-semibold text-slate-100">
+            {formatBytes(breakdown.used)}
+          </span>{" "}
+          / {formatBytes(breakdown.total)}{" "}
+          <span className="ml-0.5 font-semibold text-slate-100">
+            {breakdown.used_percent.toFixed(1)}%
+          </span>
+        </span>
+      </div>
+
+      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+        <div
+          className={`h-full transition-all duration-300 ${usedCls}`}
+          style={{ width: `${usedW}%` }}
+          title={`${breakdown.used_label}: ${formatBytes(breakdown.used)} (${breakdown.used_percent.toFixed(1)}%)`}
+        />
+        <div
+          className="h-full bg-sky-500/75 transition-all duration-300"
+          style={{ width: `${cachedW}%` }}
+          title={`${breakdown.cached_label}: ${formatBytes(breakdown.cached)} (${breakdown.cached_percent.toFixed(1)}%)`}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-slate-400">
+        <span className="inline-flex items-center gap-1">
+          <span className={`h-2 w-2 rounded-full ${usedCls}`} />
+          {breakdown.used_label} {formatBytes(breakdown.used)} ({breakdown.used_percent.toFixed(0)}%)
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-sky-500/80" />
+          {breakdown.cached_label} {formatBytes(breakdown.cached)} (
+          {breakdown.cached_percent.toFixed(0)}%)
+        </span>
+        <span className="text-slate-500">
+          {breakdown.source === "linux_proc" ? "Avail" : "Free"}{" "}
+          {formatBytes(breakdown.source === "linux_proc" ? breakdown.available : breakdown.free)}
+        </span>
+        {breakdown.swap_total !== null && breakdown.swap_total > 0 && (
+          <span className="text-slate-500">
+            Swap {formatBytes(breakdown.swap_used ?? 0)}/{formatBytes(breakdown.swap_total)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function SpecRow({ label, value }: { label: string; value: string | number | null | undefined }) {
   if (value === null || value === undefined || value === "") return null;
   return (
@@ -102,6 +163,204 @@ function SpecRow({ label, value }: { label: string; value: string | number | nul
       <p className="text-[10px] font-medium uppercase tracking-wider text-slate-500">{label}</p>
       <p className="mt-0.5 break-all font-mono text-xs text-slate-200">{String(value)}</p>
     </div>
+  );
+}
+
+function alertBadgeClass(level: string): string {
+  const upper = level.toUpperCase();
+  if (upper === "CRITICAL" || upper === "ALERT" || upper === "ERROR") {
+    return "border-rose-500/40 bg-rose-500/15 text-rose-200";
+  }
+  if (upper === "WARNING" || upper === "NOTICE") {
+    return "border-amber-500/40 bg-amber-500/15 text-amber-200";
+  }
+  return "border-slate-700 bg-slate-800 text-slate-300";
+}
+
+function TrueNasCardStrip({ summary }: { summary: TrueNasSummary }) {
+  if (summary.error) {
+    return (
+      <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+        TrueNAS: {summary.error}
+      </div>
+    );
+  }
+  const primaryPool = summary.pools[0];
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Database className="h-3.5 w-3.5 text-sky-400" />
+        {primaryPool ? (
+          <span className="font-mono text-slate-200">
+            {primaryPool.name}:{" "}
+            <span className={primaryPool.used_percent >= 80 ? "text-amber-300" : "text-emerald-300"}>
+              {primaryPool.used_percent.toFixed(0)}%
+            </span>{" "}
+            ({primaryPool.status})
+          </span>
+        ) : (
+          <span className="text-slate-400">TrueNAS online</span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        {summary.critical_alerts > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-200">
+            <AlertTriangle className="h-2.5 w-2.5" />
+            {summary.critical_alerts} critical
+          </span>
+        )}
+        {summary.warning_alerts > 0 && (
+          <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+            {summary.warning_alerts} notice
+          </span>
+        )}
+        {summary.critical_alerts === 0 && summary.warning_alerts === 0 && (
+          <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+            Healthy
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TrueNasDetailSection({ truenas }: { truenas: TrueNasSummary }) {
+  if (truenas.error) {
+    return (
+      <StatusBanner
+        tone="warning"
+        title="TrueNAS API unreachable"
+        message={truenas.error}
+      />
+    );
+  }
+
+  return (
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+          <Database className="h-3.5 w-3.5" />
+          TrueNAS Live Status
+          {truenas.version && (
+            <span className="rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-normal normal-case text-slate-300">
+              {truenas.version}
+            </span>
+          )}
+        </h3>
+        {truenas.uptime && (
+          <span className="font-mono text-[11px] text-slate-400">
+            TrueNAS uptime: {truenas.uptime}
+          </span>
+        )}
+      </div>
+
+      {/* ZFS Pools */}
+      {truenas.pools.length > 0 && (
+        <div className="grid gap-3 md:grid-cols-2">
+          {truenas.pools.map((pool) => (
+            <div
+              key={pool.name}
+              className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-slate-100">{pool.name}</p>
+                  <p className="font-mono text-[11px] text-slate-400">
+                    ZFS Pool{pool.compression ? ` · ${pool.compression}` : ""}
+                  </p>
+                </div>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                    pool.healthy
+                      ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                      : "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                  }`}
+                >
+                  {pool.status}
+                </span>
+              </div>
+
+              <MetricBar
+                label="Pool Space"
+                percent={pool.used_percent}
+                detail={`${formatBytes(pool.used)} / ${formatBytes(pool.total)}`}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
+                <span>Free: {formatBytes(pool.available)}</span>
+                {pool.scan_function && (
+                  <span>
+                    Last {pool.scan_function.toLowerCase()}: {pool.scan_state ?? "—"} (
+                    {pool.scan_errors} errors)
+                    {pool.scan_end_time
+                      ? ` · ${new Date(pool.scan_end_time).toLocaleDateString()}`
+                      : ""}
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Shares */}
+      {truenas.shares.length > 0 && (
+        <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+          <h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+            <FolderOpen className="h-3.5 w-3.5 text-slate-400" />
+            Shares ({truenas.shares.length})
+          </h4>
+          <div className="flex flex-wrap gap-2">
+            {truenas.shares.map((share) => (
+              <div
+                key={`${share.protocol}-${share.name}-${share.path}`}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5 font-mono text-[11px]"
+              >
+                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] uppercase text-indigo-300">
+                  {share.protocol}
+                </span>
+                <span className="font-semibold text-slate-200">{share.name}</span>
+                <span className="text-slate-500">{share.path}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Active Alerts */}
+      <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+        <h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+          <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+          Active Alerts ({truenas.alerts.length})
+        </h4>
+        {truenas.alerts.length === 0 ? (
+          <p className="text-xs text-slate-500">No active TrueNAS alerts.</p>
+        ) : (
+          <ul className="divide-y divide-slate-800/70">
+            {truenas.alerts.slice(0, 8).map((alert) => (
+              <li key={alert.id} className="flex items-start gap-2.5 py-2 text-xs">
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${alertBadgeClass(
+                    alert.level,
+                  )}`}
+                >
+                  {alert.level}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-slate-200">{alert.message}</p>
+                  {alert.timestamp && (
+                    <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                      {new Date(alert.timestamp).toLocaleString()}
+                    </p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -257,7 +516,10 @@ export function ProxmoxStatusPage({
                   label="Sockets / Cores / Threads"
                   value={`${nodeDetail.cpu_sockets ?? 1}s / ${n.cpu_cores ?? "?"}c / ${n.cpu_threads}t`}
                 />
-                <SpecRow label="Clock Speed" value={nodeDetail.cpu_mhz ? `${nodeDetail.cpu_mhz} MHz` : null} />
+                <SpecRow
+                  label="Clock Speed"
+                  value={nodeDetail.cpu_mhz ? `${nodeDetail.cpu_mhz} MHz` : null}
+                />
                 <SpecRow label="Uptime" value={formatUptime(n.uptime)} />
                 <SpecRow label="Proxmox Version" value={n.pve_version} />
                 <SpecRow label="Kernel" value={nodeDetail.kernel_version} />
@@ -425,6 +687,8 @@ export function ProxmoxStatusPage({
   // Guest VM/LXC detail view
   if (selection?.kind === "guest") {
     const g = guestDetail?.guest;
+    const memBreakdown = guestDetail?.memory_breakdown ?? null;
+    const tn = guestDetail?.truenas ?? null;
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -439,7 +703,7 @@ export function ProxmoxStatusPage({
             </button>
             <div>
               <h2 className="text-lg font-semibold text-slate-100">
-                {g ? `${g.name}` : `VM ${selection.vmid}`}{" "}
+                {g ? g.name : `VM ${selection.vmid}`}{" "}
                 <span className="font-mono text-sm font-normal text-slate-400">
                   ({selection.guestType.toUpperCase()} {selection.vmid})
                 </span>
@@ -453,7 +717,7 @@ export function ProxmoxStatusPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setDetailTick((t) => t + 1)}
@@ -462,6 +726,17 @@ export function ProxmoxStatusPage({
               <RefreshCw className={`h-3.5 w-3.5 ${detailLoading ? "animate-spin" : ""}`} />
               Refresh
             </button>
+            {tn?.web_url && (
+              <a
+                href={tn.web_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25"
+              >
+                Open TrueNAS Web UI
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
             {(guestDetail?.web_url ?? webUrl) && (
               <a
                 href={guestDetail?.web_url ?? webUrl ?? "#"}
@@ -488,16 +763,16 @@ export function ProxmoxStatusPage({
             {/* Live metrics & runtime */}
             <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
               <div className="grid gap-5 md:grid-cols-2">
-                <MetricBar
-                  label="CPU"
-                  percent={g.cpu_percent}
-                  detail={`${g.maxcpu} vCPU`}
-                />
-                <MetricBar
-                  label="Memory"
-                  percent={g.mem_percent}
-                  detail={`${formatBytes(g.mem_used)} / ${formatBytes(g.mem_total)}`}
-                />
+                <MetricBar label="CPU" percent={g.cpu_percent} detail={`${g.maxcpu} vCPU`} />
+                {memBreakdown ? (
+                  <StackedMemoryBar breakdown={memBreakdown} />
+                ) : (
+                  <MetricBar
+                    label="Memory (incl. OS cache)"
+                    percent={g.mem_percent}
+                    detail={`${formatBytes(g.mem_used)} / ${formatBytes(g.mem_total)}`}
+                  />
+                )}
               </div>
 
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -517,6 +792,9 @@ export function ProxmoxStatusPage({
                 <SpecRow label="Running Machine" value={guestDetail.running_machine} />
               </div>
             </section>
+
+            {/* TrueNAS Live Section */}
+            {tn && <TrueNasDetailSection truenas={tn} />}
 
             {/* Configuration & Boot */}
             <section className="space-y-3">
@@ -565,7 +843,7 @@ export function ProxmoxStatusPage({
               )}
             </section>
 
-            {/* Devices: Disks, Networks, Passthrough */}
+            {/* Devices */}
             <div className="grid gap-4 lg:grid-cols-2">
               <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
                 <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -891,12 +1169,20 @@ export function ProxmoxStatusPage({
                           percent={guest.cpu_percent}
                           detail={`${guest.maxcpu} vCPU`}
                         />
-                        <MetricBar
-                          label="Memory"
-                          percent={guest.mem_percent}
-                          detail={`${formatBytes(guest.mem_used)} / ${formatBytes(guest.mem_total)}`}
-                        />
+                        {guest.memory_breakdown ? (
+                          <StackedMemoryBar breakdown={guest.memory_breakdown} />
+                        ) : (
+                          <MetricBar
+                            label="Memory (incl. OS cache)"
+                            percent={guest.mem_percent}
+                            detail={`${formatBytes(guest.mem_used)} / ${formatBytes(guest.mem_total)}`}
+                          />
+                        )}
                       </div>
+
+                      {guest.truenas_summary && (
+                        <TrueNasCardStrip summary={guest.truenas_summary} />
+                      )}
                     </div>
 
                     <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 font-mono text-[11px] text-slate-400">

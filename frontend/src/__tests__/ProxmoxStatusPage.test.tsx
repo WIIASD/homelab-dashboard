@@ -122,6 +122,58 @@ vi.mock("../api", async () => {
       snapshots: [{ name: "pre-patch", description: "Before update", snaptime: 1700000000, vmstate: false }],
       web_url: "https://pve.example.local/#v1:0:=qemu/100",
       fetched_at: "2026-12-19T00:00:00Z",
+      memory_breakdown: {
+        source: "truenas_zfs",
+        total: 8 * 1024 ** 3,
+        used: 2 * 1024 ** 3,
+        cached: 5 * 1024 ** 3,
+        free: 1 * 1024 ** 3,
+        available: 6 * 1024 ** 3,
+        used_percent: 25.0,
+        cached_percent: 62.5,
+        free_percent: 12.5,
+        used_label: "Services",
+        cached_label: "ZFS ARC",
+        swap_used: null,
+        swap_total: null,
+      },
+      truenas: {
+        version: "TrueNAS-13.0-U6.1",
+        hostname: "nas.local",
+        uptime: "100 days",
+        loadavg: [0.2, 0.15, 0.1],
+        pools: [
+          {
+            name: "tank",
+            status: "ONLINE",
+            healthy: true,
+            used: 6 * 1024 ** 4,
+            available: 2 * 1024 ** 4,
+            total: 8 * 1024 ** 4,
+            used_percent: 75.0,
+            compression: "LZ4",
+            scan_function: "SCRUB",
+            scan_state: "FINISHED",
+            scan_errors: 0,
+            scan_end_time: "2026-12-15T00:00:00Z",
+          },
+        ],
+        alerts: [
+          {
+            id: "a1",
+            level: "CRITICAL",
+            message: "Cert expired",
+            timestamp: "2026-12-01T00:00:00Z",
+          },
+        ],
+        critical_alerts: 1,
+        warning_alerts: 0,
+        shares: [{ protocol: "smb", name: "tank", path: "/mnt/tank", enabled: true }],
+        memory: null,
+        web_url: "https://nas.example.local",
+        fetched_at: "2026-12-19T00:00:00Z",
+        error: null,
+      },
     }),
   };
 });
@@ -168,6 +220,21 @@ const sampleGuests: ProxmoxGuest[] = [
     netout: 2048 * 1024,
     diskread: 0,
     diskwrite: 0,
+    memory_breakdown: {
+      source: "linux_proc",
+      total: 16 * 1024 ** 3,
+      used: 6 * 1024 ** 3,
+      cached: 8 * 1024 ** 3,
+      free: 2 * 1024 ** 3,
+      available: 10 * 1024 ** 3,
+      used_percent: 37.5,
+      cached_percent: 50.0,
+      free_percent: 12.5,
+      used_label: "Apps",
+      cached_label: "Page Cache",
+      swap_used: 1 * 1024 ** 3,
+      swap_total: 4 * 1024 ** 3,
+    },
   },
 ];
 
@@ -196,6 +263,8 @@ describe("ProxmoxStatusPage", () => {
     );
 
     expect(screen.queryByRole("button", { name: /Task/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Apps 6\.00 GiB/i)).toBeInTheDocument();
+    expect(screen.getByText(/Page Cache 8\.00 GiB/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Proxmox Web UI/i })).toHaveAttribute(
       "href",
       "https://pve.example.local",
@@ -253,6 +322,13 @@ describe("ProxmoxStatusPage", () => {
     });
     expect(screen.getByText("scsi0")).toBeInTheDocument();
     expect(screen.getByText("pre-patch")).toBeInTheDocument();
+    expect(screen.getByText(/ZFS ARC 5\.00 GiB/i)).toBeInTheDocument();
+    expect(screen.getByText("TrueNAS Live Status")).toBeInTheDocument();
+    expect(screen.getByText("Cert expired")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open TrueNAS Web UI/i })).toHaveAttribute(
+      "href",
+      "https://nas.example.local",
+    );
   });
 
   it("renders degraded banner when Proxmox API fails", () => {

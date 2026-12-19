@@ -8,11 +8,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, load_settings
 from app.db import MetadataStore
-from app.routers import health, issues, portainer, proxies, proxmox
+from app.routers import health, issues, portainer, proxies, proxmox, truenas
 from app.services.github_client import GitHubIssuesClient
 from app.services.npm_client import NpmClient
 from app.services.portainer_client import PortainerClient
 from app.services.proxmox_client import ProxmoxClient
+from app.services.truenas_client import TrueNasClient
 
 
 def create_app(
@@ -21,6 +22,7 @@ def create_app(
     github_client: GitHubIssuesClient | None = None,
     proxmox_client: ProxmoxClient | None = None,
     portainer_client: PortainerClient | None = None,
+    truenas_client: TrueNasClient | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
 
@@ -38,12 +40,14 @@ def create_app(
     app.state.github_client = github_client or GitHubIssuesClient(resolved_settings)
     app.state.proxmox_client = proxmox_client or ProxmoxClient(resolved_settings)
     app.state.portainer_client = portainer_client or PortainerClient(resolved_settings)
+    app.state.truenas_client = truenas_client or TrueNasClient(resolved_settings)
 
     app.include_router(health.router, prefix="/api")
     app.include_router(proxies.router, prefix="/api")
     app.include_router(issues.router, prefix="/api")
     app.include_router(proxmox.router, prefix="/api")
     app.include_router(portainer.router, prefix="/api")
+    app.include_router(truenas.router, prefix="/api")
 
     static_dir: Path = resolved_settings.static_dir
     index_file = static_dir / "index.html"

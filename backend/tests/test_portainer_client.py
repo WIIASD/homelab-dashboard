@@ -119,3 +119,38 @@ async def test_portainer_client_lists_sorts_dedups_ports_and_fetches_logs() -> N
     with pytest.raises(PortainerClientError) as exc_info:
         await client.get_container_logs("../etc/passwd")
     assert exc_info.value.status_code == 400
+
+
+async def test_portainer_client_container_actions() -> None:
+    seen: list[tuple[str, str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path.endswith("/start"):
+            return httpx.Response(304)
+        if request.url.path.endswith("/restart"):
+            return httpx.Response(204)
+        if request.url.path.endswith("/stop"):
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    settings = Settings(
+        portainer_url="https://port.example.local",
+        portainer_api_key="ptr-key",
+        portainer_endpoint_id=2,
+    )
+    client = PortainerClient(settings, transport=httpx.MockTransport(handler))
+
+    msg_restart = await client.perform_container_action("media", "restart")
+    assert "restarted" in msg_restart.lower()
+
+    msg_start = await client.perform_container_action("media", "start")
+    assert "already" in msg_start.lower()
+
+    with pytest.raises(PortainerClientError) as exc_not_found:
+        await client.perform_container_action("missing", "stop")
+    assert exc_not_found.value.status_code == 404
+
+    with pytest.raises(PortainerClientError) as exc_invalid:
+        await client.perform_container_action("bad$id", "restart")
+    assert exc_invalid.value.status_code == 400

@@ -30,4 +30,9 @@ async def get_health(request: Request) -> HealthResponse:
             base_url=settings.portainer_url,
             web_url=settings.portainer_web_url or settings.portainer_url,
         ),
+        truenas=IntegrationStatus(
+            configured=settings.truenas_configured,
+            base_url=settings.truenas_url,
+            web_url=settings.truenas_web_url or settings.truenas_url,
+        ),
     )

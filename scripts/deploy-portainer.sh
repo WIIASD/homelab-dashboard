@@ -12,6 +12,7 @@ set -euo pipefail
 : "${GITHUB_ENV_HOST_PATH:?Set GITHUB_ENV_HOST_PATH}"
 : "${PROXMOX_ENV_HOST_PATH:?Set PROXMOX_ENV_HOST_PATH}"
 : "${PORTAINER_ENV_HOST_PATH:?Set PORTAINER_ENV_HOST_PATH}"
+: "${TRUENAS_ENV_HOST_PATH:?Set TRUENAS_ENV_HOST_PATH}"
 
 PORTAINER_API="${PORTAINER_API:-$HOME/.local/bin/portainer-api}"
 STACK_NAME="${STACK_NAME:-homelab-dashboard}"
@@ -20,6 +21,9 @@ HOST_PORT="${HOST_PORT:-7576}"
 NPM_VERIFY_SSL="${NPM_VERIFY_SSL:-true}"
 PROXMOX_WEB_URL="${PROXMOX_WEB_URL:-}"
 PORTAINER_WEB_URL="${PORTAINER_WEB_URL:-}"
+TRUENAS_WEB_URL="${TRUENAS_WEB_URL:-}"
+TRUENAS_PROXMOX_VMID="${TRUENAS_PROXMOX_VMID:-}"
+HOST_PROXMOX_VMID="${HOST_PROXMOX_VMID:-}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_TAR="$(mktemp /tmp/homelab-dashboard-build-XXXXXX.tar)"
@@ -73,13 +77,20 @@ services:
       - PORTAINER_ENV_FILE=/run/secrets/portainer.env
       - PORTAINER_WEB_URL=${PORTAINER_WEB_URL}
       - PORTAINER_ENDPOINT_ID=${PORTAINER_ENDPOINT_ID}
+      - TRUENAS_ENV_FILE=/run/secrets/truenas.env
+      - TRUENAS_WEB_URL=${TRUENAS_WEB_URL}
+      - TRUENAS_PROXMOX_VMID=${TRUENAS_PROXMOX_VMID}
+      - HOST_PROC_MEMINFO_PATH=/host/proc/meminfo
+      - HOST_PROXMOX_VMID=${HOST_PROXMOX_VMID}
       - DATA_DIR=/data
     volumes:
       - ${DATA_HOST_DIR}:/data
+      - /proc/meminfo:/host/proc/meminfo:ro
       - ${NPM_ENV_HOST_PATH}:/run/secrets/npm.env:ro
       - ${GITHUB_ENV_HOST_PATH}:/run/secrets/github.env:ro
       - ${PROXMOX_ENV_HOST_PATH}:/run/secrets/proxmox.env:ro
       - ${PORTAINER_ENV_HOST_PATH}:/run/secrets/portainer.env:ro
+      - ${TRUENAS_ENV_HOST_PATH}:/run/secrets/truenas.env:ro
 EOF
 )"
 

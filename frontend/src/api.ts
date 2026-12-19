@@ -1,6 +1,7 @@
 import type {
   ActionItemDetailResponse,
   ActionItemListResponse,
+  ContainerActionResponse,
   ContainerLogsResponse,
   HealthResponse,
   IssueLabel,
@@ -114,6 +115,18 @@ export async function fetchContainerLogs(
   });
   const res = await fetch(
     `/api/portainer/containers/${encodeURIComponent(containerId)}/logs?${search.toString()}`,
+  );
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function performContainerAction(
+  containerId: string,
+  action: "start" | "stop" | "restart",
+): Promise<ContainerActionResponse> {
+  const res = await fetch(
+    `/api/portainer/containers/${encodeURIComponent(containerId)}/${action}`,
+    { method: "POST" },
   );
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();

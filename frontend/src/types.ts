@@ -11,6 +11,7 @@ export interface HealthResponse {
   github: IntegrationStatus;
   proxmox: IntegrationStatus;
   portainer: IntegrationStatus;
+  truenas: IntegrationStatus;
 }
 
 export interface ProxyHost {
@@ -115,6 +116,67 @@ export interface ProxmoxNode {
   web_url?: string | null;
 }
 
+export interface MemoryBreakdown {
+  source: "linux_proc" | "truenas_zfs";
+  total: number;
+  used: number;
+  cached: number;
+  free: number;
+  available: number;
+  used_percent: number;
+  cached_percent: number;
+  free_percent: number;
+  used_label: string;
+  cached_label: string;
+  swap_used: number | null;
+  swap_total: number | null;
+}
+
+export interface TrueNasPool {
+  name: string;
+  status: string;
+  healthy: boolean;
+  used: number;
+  available: number;
+  total: number;
+  used_percent: number;
+  compression: string | null;
+  scan_function: string | null;
+  scan_state: string | null;
+  scan_errors: number;
+  scan_end_time: string | null;
+}
+
+export interface TrueNasAlert {
+  id: string;
+  level: string;
+  message: string;
+  timestamp: string | null;
+}
+
+export interface TrueNasShare {
+  protocol: "smb" | "nfs";
+  name: string;
+  path: string;
+  enabled: boolean;
+}
+
+export interface TrueNasSummary {
+  version: string | null;
+  hostname: string | null;
+  uptime: string | null;
+  loadavg: number[];
+  pools: TrueNasPool[];
+  alerts: TrueNasAlert[];
+  critical_alerts: number;
+  warning_alerts: number;
+  shares: TrueNasShare[];
+  memory: MemoryBreakdown | null;
+  web_url: string | null;
+  fetched_at: string | null;
+  error: string | null;
+}
+
 export interface ProxmoxGuest {
   id: string;
   vmid: number;
@@ -135,6 +197,8 @@ export interface ProxmoxGuest {
   diskread: number;
   diskwrite: number;
   web_url?: string | null;
+  memory_breakdown?: MemoryBreakdown | null;
+  truenas_summary?: TrueNasSummary | null;
 }
 
 export interface ProxmoxOverviewResponse {
@@ -235,6 +299,8 @@ export interface ProxmoxGuestDetailResponse {
   snapshots: ProxmoxSnapshot[];
   web_url: string | null;
   fetched_at: string;
+  memory_breakdown?: MemoryBreakdown | null;
+  truenas?: TrueNasSummary | null;
 }
 
 export interface ContainerPort {
@@ -286,4 +352,11 @@ export interface ContainerLogsResponse {
   lines: ContainerLogLine[];
   tail: number;
   error: string | null;
+}
+
+export interface ContainerActionResponse {
+  container_id: string;
+  action: "start" | "stop" | "restart";
+  status: string;
+  message: string;
 }

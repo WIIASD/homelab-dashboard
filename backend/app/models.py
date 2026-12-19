@@ -129,6 +129,73 @@ class ProxmoxNode(BaseModel):
     web_url: str | None = None
 
 
+class MemoryBreakdown(BaseModel):
+    source: Literal["linux_proc", "truenas_zfs"]
+    total: int
+    used: int
+    cached: int
+    free: int
+    available: int
+    used_percent: float
+    cached_percent: float
+    free_percent: float
+    used_label: str
+    cached_label: str
+    swap_used: int | None = None
+    swap_total: int | None = None
+
+
+class TrueNasPool(BaseModel):
+    name: str
+    status: str
+    healthy: bool = False
+    used: int = 0
+    available: int = 0
+    total: int = 0
+    used_percent: float = 0.0
+    compression: str | None = None
+    scan_function: str | None = None
+    scan_state: str | None = None
+    scan_errors: int = 0
+    scan_end_time: str | None = None
+
+
+class TrueNasAlert(BaseModel):
+    id: str
+    level: str
+    message: str
+    timestamp: str | None = None
+
+
+class TrueNasShare(BaseModel):
+    protocol: Literal["smb", "nfs"]
+    name: str
+    path: str
+    enabled: bool = True
+
+
+class TrueNasSummary(BaseModel):
+    version: str | None = None
+    hostname: str | None = None
+    uptime: str | None = None
+    loadavg: list[float] = Field(default_factory=list)
+    pools: list[TrueNasPool] = Field(default_factory=list)
+    alerts: list[TrueNasAlert] = Field(default_factory=list)
+    critical_alerts: int = 0
+    warning_alerts: int = 0
+    shares: list[TrueNasShare] = Field(default_factory=list)
+    memory: MemoryBreakdown | None = None
+    web_url: str | None = None
+    fetched_at: str | None = None
+    error: str | None = None
+
+
+class TrueNasOverviewResponse(BaseModel):
+    configured: bool
+    summary: TrueNasSummary | None = None
+    error: str | None = None
+
+
 class ProxmoxGuest(BaseModel):
     id: str
     vmid: int
@@ -149,6 +216,8 @@ class ProxmoxGuest(BaseModel):
     diskread: int = 0
     diskwrite: int = 0
     web_url: str | None = None
+    memory_breakdown: MemoryBreakdown | None = None
+    truenas_summary: TrueNasSummary | None = None
 
 
 class ProxmoxOverviewResponse(BaseModel):
@@ -249,6 +318,8 @@ class ProxmoxGuestDetailResponse(BaseModel):
     snapshots: list[ProxmoxSnapshot] = Field(default_factory=list)
     web_url: str | None = None
     fetched_at: str
+    memory_breakdown: MemoryBreakdown | None = None
+    truenas: TrueNasSummary | None = None
 
 
 class ContainerPort(BaseModel):
@@ -302,6 +373,13 @@ class ContainerLogsResponse(BaseModel):
     error: str | None = None
 
 
+class ContainerActionResponse(BaseModel):
+    container_id: str
+    action: Literal["start", "stop", "restart"]
+    status: str = "ok"
+    message: str
+
+
 class IntegrationStatus(BaseModel):
     configured: bool
     base_url: str | None = None
@@ -315,3 +393,4 @@ class HealthResponse(BaseModel):
     github: IntegrationStatus
     proxmox: IntegrationStatus
     portainer: IntegrationStatus
+    truenas: IntegrationStatus

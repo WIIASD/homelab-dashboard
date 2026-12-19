@@ -5,6 +5,7 @@ from app.config import (
     normalize_npm_base_url,
     normalize_portainer_base_url,
     normalize_proxmox_base_url,
+    normalize_truenas_base_url,
     parse_env_file,
 )
 
@@ -46,6 +47,10 @@ def test_normalize_urls_strip_api_suffixes() -> None:
         normalize_portainer_base_url("https://port.example.local/api/")
         == "https://port.example.local"
     )
+    assert (
+        normalize_truenas_base_url("https://nas.example.local/api/v2.0/")
+        == "https://nas.example.local"
+    )
 
 
 def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
@@ -75,6 +80,13 @@ def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
         "PORTAINER_INSECURE=1\n",
         encoding="utf-8",
     )
+    tn_env = tmp_path / "truenas.env"
+    tn_env.write_text(
+        "TRUE_NAS_ENDPOINT=https://nas.example.local/api/v2.0\n"
+        "TRUE_NAS_API_KEY=tn-secret-999\n"
+        "TRUENAS_INSECURE=1\n",
+        encoding="utf-8",
+    )
 
     settings = load_settings(
         {
@@ -88,6 +100,11 @@ def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
             "PORTAINER_ENV_FILE": str(port_env),
             "PORTAINER_WEB_URL": "https://port-ui.example.local",
             "PORTAINER_ENDPOINT_ID": "2",
+            "TRUENAS_ENV_FILE": str(tn_env),
+            "TRUENAS_WEB_URL": "https://nas-ui.example.local",
+            "TRUENAS_PROXMOX_VMID": "101",
+            "HOST_PROC_MEMINFO_PATH": "/host/proc/meminfo",
+            "HOST_PROXMOX_VMID": "100",
         }
     )
 
@@ -113,8 +130,16 @@ def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
     assert settings.portainer_verify_ssl is False
     assert settings.portainer_configured is True
 
+    assert settings.truenas_url == "https://nas.example.local"
+    assert settings.truenas_web_url == "https://nas-ui.example.local"
+    assert settings.truenas_proxmox_vmid == 101
+    assert settings.truenas_verify_ssl is False
+    assert settings.truenas_configured is True
+    assert settings.host_proxmox_vmid == 100
+
     summary = settings.summary()
     assert "file-pass" not in str(summary)
     assert "tok-12345" not in str(summary)
     assert "pve-secret-xyz" not in str(summary)
     assert "ptr-secret-abc" not in str(summary)
+    assert "tn-secret-999" not in str(summary)

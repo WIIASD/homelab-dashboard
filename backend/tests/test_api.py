@@ -9,10 +9,17 @@ from app.services.github_client import GitHubIssuesClient
 from app.services.npm_client import NpmClient
 from app.services.portainer_client import PortainerClient
 from app.services.proxmox_client import ProxmoxClient
+from app.services.truenas_client import TrueNasClient
 
 
 def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
     if configured:
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text(
+            "MemTotal: 16000000 kB\nMemFree: 1000000 kB\nMemAvailable: 9000000 kB\n"
+            "Buffers: 500000 kB\nCached: 7000000 kB\nSReclaimable: 500000 kB\n",
+            encoding="utf-8",
+        )
         settings = Settings(
             npm_base_url="https://npm.example.local",
             npm_identity="admin@example.local",
@@ -27,6 +34,12 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
             portainer_api_key="ptr-key",
             portainer_endpoint_id=2,
             portainer_web_url="https://port-ui.example.local",
+            truenas_url="https://nas.example.local",
+            truenas_api_key="tn-key",
+            truenas_web_url="https://nas-ui.example.local",
+            truenas_proxmox_vmid=101,
+            host_proc_meminfo_path=meminfo,
+            host_proxmox_vmid=100,
             data_dir=tmp_path / "data",
             static_dir=tmp_path / "missing-static",
         )
@@ -180,6 +193,21 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
                             "maxdisk": 50 * 1024**3,
                             "uptime": 500,
                         },
+                        {
+                            "type": "qemu",
+                            "vmid": 101,
+                            "name": "truenas",
+                            "node": "pve1",
+                            "status": "running",
+                            "template": 0,
+                            "cpu": 0.02,
+                            "maxcpu": 4,
+                            "mem": 7 * 1024**3,
+                            "maxmem": 8 * 1024**3,
+                            "disk": 0,
+                            "maxdisk": 40 * 1024**3,
+                            "uptime": 900,
+                        },
                     ]
                 },
             )
@@ -197,7 +225,54 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
             return httpx.Response(200, json={"data": {"pid": 42, "qmpstatus": "running"}})
         if request.url.path == "/api2/json/nodes/pve1/qemu/100/snapshot":
             return httpx.Response(200, json={"data": [{"name": "current"}]})
+        if request.url.path == "/api2/json/nodes/pve1/qemu/101/config":
+            return httpx.Response(200, json={"data": {"cores": 4}})
+        if request.url.path == "/api2/json/nodes/pve1/qemu/101/status/current":
+            return httpx.Response(200, json={"data": {"pid": 43, "qmpstatus": "running"}})
+        if request.url.path == "/api2/json/nodes/pve1/qemu/101/snapshot":
+            return httpx.Response(200, json={"data": [{"name": "current"}]})
         return httpx.Response(404)
+
+    async def tn_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2.0/system/info":
+            return httpx.Response(
+                200,
+                json={"version": "TrueNAS-13.0", "hostname": "nas", "physmem": 8 * 1024**3},
+            )
+        if request.url.path == "/api/v2.0/pool":
+            return httpx.Response(
+                200,
+                json=[{"name": "tank", "status": "ONLINE", "healthy": True}],
+            )
+        if request.url.path == "/api/v2.0/pool/dataset":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "tank",
+                        "used": {"parsed": 75},
+                        "available": {"parsed": 25},
+                        "compression": {"value": "LZ4"},
+                    }
+                ],
+            )
+        if request.url.path == "/api/v2.0/reporting/get_data":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "memory",
+                        "legend": ["memory-free_value"],
+                        "data": [[512 * 1024**2]],
+                    },
+                    {
+                        "name": "arcsize",
+                        "legend": ["cache_size-arc_value"],
+                        "data": [[5 * 1024**3]],
+                    },
+                ],
+            )
+        return httpx.Response(200, json=[])
 
     async def port_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/endpoints/2/docker/containers/json":
@@ -218,6 +293,8 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
             msg = b"2026-12-19T01:00:00Z started ok\n"
             frame = bytes([1, 0, 0, 0]) + len(msg).to_bytes(4, "big") + msg
             return httpx.Response(200, content=frame)
+        if request.method == "POST" and request.url.path.endswith("/restart"):
+            return httpx.Response(204)
         return httpx.Response(404)
 
     app = create_app(
@@ -226,6 +303,7 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
         github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(gh_handler)),
         proxmox_client=ProxmoxClient(settings, transport=httpx.MockTransport(pve_handler)),
         portainer_client=PortainerClient(settings, transport=httpx.MockTransport(port_handler)),
+        truenas_client=TrueNasClient(settings, transport=httpx.MockTransport(tn_handler)),
     )
     return TestClient(app)
 
@@ -242,6 +320,8 @@ def test_health_and_proxy_metadata_persistence(tmp_path: Path) -> None:
     assert body["proxmox"]["web_url"] == "https://pve-ui.example.local"
     assert body["portainer"]["configured"] is True
     assert body["portainer"]["web_url"] == "https://port-ui.example.local"
+    assert body["truenas"]["configured"] is True
+    assert body["truenas"]["web_url"] == "https://nas-ui.example.local"
 
     proxies = client.get("/api/proxies")
     assert proxies.status_code == 200
@@ -298,6 +378,20 @@ def test_proxmox_and_portainer_endpoints(tmp_path: Path) -> None:
     assert pve_vm.status_code == 200
     assert pve_vm.json()["bios"] == "ovmf"
     assert pve_vm.json()["snapshots"] == []
+    assert pve_vm.json()["memory_breakdown"]["source"] == "linux_proc"
+
+    pve_tn = client.get("/api/proxmox/nodes/pve1/qemu/101")
+    assert pve_tn.status_code == 200
+    assert pve_tn.json()["truenas"]["pools"][0]["name"] == "tank"
+    assert pve_tn.json()["memory_breakdown"]["source"] == "truenas_zfs"
+
+    tn_overview = client.get("/api/truenas/overview")
+    assert tn_overview.status_code == 200
+    assert tn_overview.json()["summary"]["pools"][0]["used_percent"] == 75.0
+
+    restart_res = client.post("/api/portainer/containers/app/restart")
+    assert restart_res.status_code == 200
+    assert restart_res.json()["status"] == "ok"
 
     issue_detail = client.get("/api/issues/7")
     assert issue_detail.status_code == 200
@@ -326,6 +420,7 @@ def test_issues_crud_and_degraded_mode(tmp_path: Path) -> None:
         "/api/issues",
         "/api/proxmox/overview",
         "/api/portainer/containers",
+        "/api/truenas/overview",
     ):
         r = unconf.get(endpoint)
         assert r.status_code == 200
