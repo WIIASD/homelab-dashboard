@@ -51,13 +51,58 @@ def _parse_bool(val: str | None, default: bool = True) -> bool:
     return val.strip().lower() not in ("0", "false", "no", "off")
 
 
-def normalize_npm_base_url(url: str | None) -> str | None:
+def _parse_int(val: str | None, default: int, minimum: int = 0) -> int:
+    if val is None:
+        return default
+    try:
+        return max(minimum, int(val))
+    except ValueError:
+        return default
+
+
+def _parse_optional_int(val: str | None) -> int | None:
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except ValueError:
+        return None
+
+
+def _clean_secret(val: str | None) -> str | None:
+    if not val or val == "REPLACE_ME":
+        return None
+    return val
+
+
+def _strip_suffix(url: str | None, suffix: str) -> str | None:
     if not url:
         return None
     normalized = url.strip().rstrip("/")
-    if normalized.endswith("/api"):
-        normalized = normalized[:-4].rstrip("/")
+    if normalized.endswith(suffix):
+        normalized = normalized[: -len(suffix)].rstrip("/")
     return normalized or None
+
+
+def normalize_npm_base_url(url: str | None) -> str | None:
+    return _strip_suffix(url, "/api")
+
+
+def normalize_proxmox_base_url(url: str | None) -> str | None:
+    return _strip_suffix(url, "/api2/json")
+
+
+def normalize_portainer_base_url(url: str | None) -> str | None:
+    return _strip_suffix(url, "/api")
+
+
+def _resolve_verify_ssl(
+    sources: list[Mapping[str, str]], insecure_key: str, verify_key: str
+) -> bool:
+    insecure_flag = _first_value(sources, (insecure_key,))
+    if insecure_flag is not None and insecure_flag.lower() in ("1", "true", "yes", "on"):
+        return False
+    return _parse_bool(_first_value(sources, (verify_key,)), default=True)
 
 
 @dataclass(frozen=True)
@@ -73,6 +118,19 @@ class Settings:
     github_api_url: str = "https://api.github.com"
     github_issues_repo: str | None = None
 
+    proxmox_url: str | None = None
+    proxmox_token_id: str | None = None
+    proxmox_token_secret: str | None = None
+    proxmox_verify_ssl: bool = True
+    proxmox_web_url: str | None = None
+    proxmox_cache_ttl_seconds: int = 15
+
+    portainer_url: str | None = None
+    portainer_api_key: str | None = None
+    portainer_endpoint_id: int | None = None
+    portainer_verify_ssl: bool = True
+    portainer_web_url: str | None = None
+
     data_dir: Path = Path("./data")
     static_dir: Path = Path("/app/static")
 
@@ -84,6 +142,18 @@ class Settings:
     @property
     def github_configured(self) -> bool:
         return bool(self.github_token) and bool(self.github_issues_repo)
+
+    @property
+    def proxmox_configured(self) -> bool:
+        return (
+            bool(self.proxmox_url)
+            and bool(self.proxmox_token_id)
+            and bool(self.proxmox_token_secret)
+        )
+
+    @property
+    def portainer_configured(self) -> bool:
+        return bool(self.portainer_url) and bool(self.portainer_api_key)
 
     @property
     def db_path(self) -> Path:
@@ -100,6 +170,16 @@ class Settings:
                 "configured": self.github_configured,
                 "repo": self.github_issues_repo,
             },
+            "proxmox": {
+                "configured": self.proxmox_configured,
+                "base_url": self.proxmox_url,
+                "web_url": self.proxmox_web_url or self.proxmox_url,
+            },
+            "portainer": {
+                "configured": self.portainer_configured,
+                "base_url": self.portainer_url,
+                "web_url": self.portainer_web_url or self.portainer_url,
+            },
         }
 
 
@@ -107,9 +187,13 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     environ = os.environ if env is None else env
     npm_file_vars = parse_env_file(environ.get("NPM_ENV_FILE"))
     github_file_vars = parse_env_file(environ.get("GITHUB_ENV_FILE"))
+    proxmox_file_vars = parse_env_file(environ.get("PROXMOX_ENV_FILE"))
+    portainer_file_vars = parse_env_file(environ.get("PORTAINER_ENV_FILE"))
 
     npm_sources: list[Mapping[str, str]] = [environ, npm_file_vars]
     github_sources: list[Mapping[str, str]] = [environ, github_file_vars]
+    proxmox_sources: list[Mapping[str, str]] = [environ, proxmox_file_vars]
+    portainer_sources: list[Mapping[str, str]] = [environ, portainer_file_vars]
 
     npm_base_url = normalize_npm_base_url(
         _first_value(npm_sources, ("NPM_BASE_URL", "NPM_URL", "NPM_API_URL", "NPM_HOST"))
@@ -118,27 +202,44 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         npm_sources, ("NPM_IDENTITY", "NPM_EMAIL", "NPM_USERNAME", "NPM_USER")
     )
     npm_secret = _first_value(npm_sources, ("NPM_SECRET", "NPM_PASSWORD", "NPM_PASS"))
-    npm_token = _first_value(npm_sources, ("NPM_TOKEN", "NPM_API_TOKEN"))
+    npm_token = _clean_secret(_first_value(npm_sources, ("NPM_TOKEN", "NPM_API_TOKEN")))
+    npm_verify_ssl = _resolve_verify_ssl(npm_sources, "NPM_INSECURE", "NPM_VERIFY_SSL")
+    npm_cache_ttl_seconds = _parse_int(
+        _first_value(npm_sources, ("NPM_CACHE_TTL_SECONDS",)), default=60
+    )
 
-    insecure_flag = _first_value(npm_sources, ("NPM_INSECURE",))
-    if insecure_flag is not None and insecure_flag.lower() in ("1", "true", "yes", "on"):
-        npm_verify_ssl = False
-    else:
-        npm_verify_ssl = _parse_bool(_first_value(npm_sources, ("NPM_VERIFY_SSL",)), default=True)
-
-    ttl_raw = _first_value([environ, npm_file_vars], ("NPM_CACHE_TTL_SECONDS",))
-    try:
-        npm_cache_ttl_seconds = max(0, int(ttl_raw)) if ttl_raw is not None else 60
-    except ValueError:
-        npm_cache_ttl_seconds = 60
-
-    github_token = _first_value(github_sources, ("GITHUB_TOKEN", "GH_TOKEN"))
-    if github_token == "REPLACE_ME":
-        github_token = None
+    github_token = _clean_secret(_first_value(github_sources, ("GITHUB_TOKEN", "GH_TOKEN")))
     github_api_url = (
         _first_value(github_sources, ("GITHUB_API_URL",)) or "https://api.github.com"
     ).rstrip("/")
     github_issues_repo = _first_value(github_sources, ("GITHUB_ISSUES_REPO",))
+
+    proxmox_url = normalize_proxmox_base_url(
+        _first_value(proxmox_sources, ("PROXMOX_HOST", "PROXMOX_URL", "PROXMOX_BASE_URL"))
+    )
+    proxmox_token_id = _first_value(proxmox_sources, ("PROXMOX_TOKEN_ID",))
+    proxmox_token_secret = _clean_secret(_first_value(proxmox_sources, ("PROXMOX_TOKEN_SECRET",)))
+    proxmox_verify_ssl = _resolve_verify_ssl(
+        proxmox_sources, "PROXMOX_INSECURE", "PROXMOX_VERIFY_SSL"
+    )
+    proxmox_web_url = _first_value(proxmox_sources, ("PROXMOX_WEB_URL",)) or proxmox_url
+    proxmox_cache_ttl_seconds = _parse_int(
+        _first_value(proxmox_sources, ("PROXMOX_CACHE_TTL_SECONDS",)), default=15
+    )
+
+    portainer_url = normalize_portainer_base_url(
+        _first_value(portainer_sources, ("PORTAINER_URL", "PORTAINER_BASE_URL"))
+    )
+    portainer_api_key = _clean_secret(
+        _first_value(portainer_sources, ("PORTAINER_API_KEY", "PORTAINER_TOKEN"))
+    )
+    portainer_endpoint_id = _parse_optional_int(
+        _first_value(portainer_sources, ("PORTAINER_ENDPOINT_ID",))
+    )
+    portainer_verify_ssl = _resolve_verify_ssl(
+        portainer_sources, "PORTAINER_INSECURE", "PORTAINER_VERIFY_SSL"
+    )
+    portainer_web_url = _first_value(portainer_sources, ("PORTAINER_WEB_URL",)) or portainer_url
 
     data_dir = Path(_first_value([environ], ("DATA_DIR",)) or "./data")
     static_dir = Path(_first_value([environ], ("STATIC_DIR",)) or "/app/static")
@@ -153,6 +254,17 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         github_token=github_token,
         github_api_url=github_api_url,
         github_issues_repo=github_issues_repo,
+        proxmox_url=proxmox_url,
+        proxmox_token_id=proxmox_token_id,
+        proxmox_token_secret=proxmox_token_secret,
+        proxmox_verify_ssl=proxmox_verify_ssl,
+        proxmox_web_url=proxmox_web_url,
+        proxmox_cache_ttl_seconds=proxmox_cache_ttl_seconds,
+        portainer_url=portainer_url,
+        portainer_api_key=portainer_api_key,
+        portainer_endpoint_id=portainer_endpoint_id,
+        portainer_verify_ssl=portainer_verify_ssl,
+        portainer_web_url=portainer_web_url,
         data_dir=data_dir,
         static_dir=static_dir,
     )

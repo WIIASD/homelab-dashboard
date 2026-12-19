@@ -91,9 +91,111 @@ class UpdateActionItemRequest(BaseModel):
     labels: list[str] | None = None
 
 
+class ProxmoxNode(BaseModel):
+    node: str
+    status: str
+    cpu_percent: float
+    cpu_cores: int | None = None
+    cpu_threads: int
+    cpu_model: str | None = None
+    mem_used: int
+    mem_total: int
+    mem_percent: float
+    swap_used: int | None = None
+    swap_total: int | None = None
+    disk_used: int
+    disk_total: int
+    disk_percent: float
+    uptime: int = 0
+    loadavg: list[str] = Field(default_factory=list)
+    pve_version: str | None = None
+
+
+class ProxmoxGuest(BaseModel):
+    id: str
+    vmid: int
+    name: str
+    type: Literal["qemu", "lxc"]
+    node: str
+    status: str
+    cpu_percent: float
+    maxcpu: int
+    mem_used: int
+    mem_total: int
+    mem_percent: float
+    disk_used: int
+    disk_total: int
+    uptime: int = 0
+    netin: int = 0
+    netout: int = 0
+    diskread: int = 0
+    diskwrite: int = 0
+
+
+class ProxmoxOverviewResponse(BaseModel):
+    nodes: list[ProxmoxNode]
+    guests: list[ProxmoxGuest]
+    web_url: str | None = None
+    cached: bool = False
+    fetched_at: str | None = None
+    configured: bool
+    error: str | None = None
+
+
+class ContainerPort(BaseModel):
+    public_port: int | None = None
+    private_port: int
+    type: str = "tcp"
+
+
+class PortainerContainer(BaseModel):
+    id: str
+    short_id: str
+    name: str
+    image: str
+    state: str
+    status: str
+    health: Literal["healthy", "unhealthy", "starting"] | None = None
+    needs_attention: bool = False
+    stack: str | None = None
+    created_at: str | None = None
+    ports: list[ContainerPort] = Field(default_factory=list)
+
+
+class ContainerSummary(BaseModel):
+    total: int = 0
+    running: int = 0
+    attention: int = 0
+    stopped: int = 0
+
+
+class PortainerContainerListResponse(BaseModel):
+    items: list[PortainerContainer]
+    summary: ContainerSummary = Field(default_factory=ContainerSummary)
+    endpoint_id: int | None = None
+    web_url: str | None = None
+    fetched_at: str | None = None
+    configured: bool
+    error: str | None = None
+
+
+class ContainerLogLine(BaseModel):
+    stream: Literal["stdout", "stderr"]
+    timestamp: str | None = None
+    message: str
+
+
+class ContainerLogsResponse(BaseModel):
+    container_id: str
+    lines: list[ContainerLogLine]
+    tail: int
+    error: str | None = None
+
+
 class IntegrationStatus(BaseModel):
     configured: bool
     base_url: str | None = None
+    web_url: str | None = None
     repo: str | None = None
 
 
@@ -101,3 +203,5 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     npm: IntegrationStatus
     github: IntegrationStatus
+    proxmox: IntegrationStatus
+    portainer: IntegrationStatus

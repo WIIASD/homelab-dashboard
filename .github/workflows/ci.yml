@@ -64,6 +64,11 @@ jobs:
             -e GITHUB_API_URL=http://127.0.0.1:18102 \
             -e GITHUB_ISSUES_REPO=test/ops \
             -e GITHUB_TOKEN=mock-token \
+            -e PROXMOX_HOST=http://127.0.0.1:18103 \
+            -e PROXMOX_TOKEN_ID=test@pam!ro \
+            -e PROXMOX_TOKEN_SECRET=mock-pve-secret \
+            -e PORTAINER_URL=http://127.0.0.1:18104 \
+            -e PORTAINER_API_KEY=mock-port-key \
             homelab-dashboard:ci \
             uvicorn app.main:app --host 127.0.0.1 --port 18000
           trap 'docker rm -f homelab-ci || true' EXIT

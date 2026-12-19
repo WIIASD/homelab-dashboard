@@ -1,6 +1,7 @@
 export interface IntegrationStatus {
   configured: boolean;
   base_url?: string | null;
+  web_url?: string | null;
   repo?: string | null;
 }
 
@@ -8,6 +9,8 @@ export interface HealthResponse {
   status: string;
   npm: IntegrationStatus;
   github: IntegrationStatus;
+  proxmox: IntegrationStatus;
+  portainer: IntegrationStatus;
 }
 
 export interface ProxyHost {
@@ -85,4 +88,105 @@ export interface UpdateActionItemPayload {
   title?: string;
   body?: string;
   labels?: string[];
+}
+
+export interface ProxmoxNode {
+  node: string;
+  status: string;
+  cpu_percent: number;
+  cpu_cores: number | null;
+  cpu_threads: number;
+  cpu_model: string | null;
+  mem_used: number;
+  mem_total: number;
+  mem_percent: number;
+  swap_used: number | null;
+  swap_total: number | null;
+  disk_used: number;
+  disk_total: number;
+  disk_percent: number;
+  uptime: number;
+  loadavg: string[];
+  pve_version: string | null;
+}
+
+export interface ProxmoxGuest {
+  id: string;
+  vmid: number;
+  name: string;
+  type: "qemu" | "lxc";
+  node: string;
+  status: string;
+  cpu_percent: number;
+  maxcpu: number;
+  mem_used: number;
+  mem_total: number;
+  mem_percent: number;
+  disk_used: number;
+  disk_total: number;
+  uptime: number;
+  netin: number;
+  netout: number;
+  diskread: number;
+  diskwrite: number;
+}
+
+export interface ProxmoxOverviewResponse {
+  nodes: ProxmoxNode[];
+  guests: ProxmoxGuest[];
+  web_url: string | null;
+  cached: boolean;
+  fetched_at: string | null;
+  configured: boolean;
+  error: string | null;
+}
+
+export interface ContainerPort {
+  public_port: number | null;
+  private_port: number;
+  type: string;
+}
+
+export interface PortainerContainer {
+  id: string;
+  short_id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  health: "healthy" | "unhealthy" | "starting" | null;
+  needs_attention: boolean;
+  stack: string | null;
+  created_at: string | null;
+  ports: ContainerPort[];
+}
+
+export interface ContainerSummary {
+  total: number;
+  running: number;
+  attention: number;
+  stopped: number;
+}
+
+export interface PortainerContainerListResponse {
+  items: PortainerContainer[];
+  summary: ContainerSummary;
+  endpoint_id: number | null;
+  web_url: string | null;
+  fetched_at: string | null;
+  configured: boolean;
+  error: string | null;
+}
+
+export interface ContainerLogLine {
+  stream: "stdout" | "stderr";
+  timestamp: string | null;
+  message: string;
+}
+
+export interface ContainerLogsResponse {
+  container_id: string;
+  lines: ContainerLogLine[];
+  tail: number;
+  error: string | null;
 }

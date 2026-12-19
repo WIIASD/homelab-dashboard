@@ -20,4 +20,14 @@ async def get_health(request: Request) -> HealthResponse:
             configured=settings.github_configured,
             repo=settings.github_issues_repo,
         ),
+        proxmox=IntegrationStatus(
+            configured=settings.proxmox_configured,
+            base_url=settings.proxmox_url,
+            web_url=settings.proxmox_web_url or settings.proxmox_url,
+        ),
+        portainer=IntegrationStatus(
+            configured=settings.portainer_configured,
+            base_url=settings.portainer_url,
+            web_url=settings.portainer_web_url or settings.portainer_url,
+        ),
     )

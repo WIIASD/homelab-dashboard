@@ -7,6 +7,8 @@ from app.config import Settings
 from app.main import create_app
 from app.services.github_client import GitHubIssuesClient
 from app.services.npm_client import NpmClient
+from app.services.portainer_client import PortainerClient
+from app.services.proxmox_client import ProxmoxClient
 
 
 def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
@@ -17,6 +19,14 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
             npm_secret="secret",
             github_token="gh-token",
             github_issues_repo="owner/ops",
+            proxmox_url="https://pve.example.local:8006",
+            proxmox_token_id="dash@pam!ro",
+            proxmox_token_secret="pve-secret",
+            proxmox_web_url="https://pve-ui.example.local",
+            portainer_url="https://port.example.local",
+            portainer_api_key="ptr-key",
+            portainer_endpoint_id=2,
+            portainer_web_url="https://port-ui.example.local",
             data_dir=tmp_path / "data",
             static_dir=tmp_path / "missing-static",
         )
@@ -107,10 +117,73 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
             )
         return httpx.Response(200, json=[])
 
+    async def pve_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api2/json/cluster/resources":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "type": "node",
+                            "node": "pve1",
+                            "status": "online",
+                            "cpu": 0.1,
+                            "maxcpu": 8,
+                            "mem": 8 * 1024**3,
+                            "maxmem": 16 * 1024**3,
+                            "disk": 10 * 1024**3,
+                            "maxdisk": 100 * 1024**3,
+                            "uptime": 1000,
+                        },
+                        {
+                            "type": "qemu",
+                            "vmid": 100,
+                            "name": "main-server",
+                            "node": "pve1",
+                            "status": "running",
+                            "template": 0,
+                            "cpu": 0.05,
+                            "maxcpu": 4,
+                            "mem": 4 * 1024**3,
+                            "maxmem": 8 * 1024**3,
+                            "disk": 0,
+                            "maxdisk": 50 * 1024**3,
+                            "uptime": 500,
+                        },
+                    ]
+                },
+            )
+        if request.url.path == "/api2/json/nodes/pve1/status":
+            return httpx.Response(200, json={"data": {"pveversion": "pve-manager/8.1.4"}})
+        return httpx.Response(404)
+
+    async def port_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/endpoints/2/docker/containers/json":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "Id": "1111222233334444",
+                        "Names": ["/app"],
+                        "Image": "app:latest",
+                        "State": "running",
+                        "Status": "Up 1 hour (healthy)",
+                        "Ports": [],
+                    }
+                ],
+            )
+        if request.url.path == "/api/endpoints/2/docker/containers/app/logs":
+            msg = b"2026-12-19T01:00:00Z started ok\n"
+            frame = bytes([1, 0, 0, 0]) + len(msg).to_bytes(4, "big") + msg
+            return httpx.Response(200, content=frame)
+        return httpx.Response(404)
+
     app = create_app(
         settings=settings,
         npm_client=NpmClient(settings, transport=httpx.MockTransport(npm_handler)),
         github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(gh_handler)),
+        proxmox_client=ProxmoxClient(settings, transport=httpx.MockTransport(pve_handler)),
+        portainer_client=PortainerClient(settings, transport=httpx.MockTransport(port_handler)),
     )
     return TestClient(app)
 
@@ -120,16 +193,19 @@ def test_health_and_proxy_metadata_persistence(tmp_path: Path) -> None:
 
     health = client.get("/api/health")
     assert health.status_code == 200
-    assert health.json()["npm"]["configured"] is True
-    assert health.json()["github"]["configured"] is True
+    body = health.json()
+    assert body["npm"]["configured"] is True
+    assert body["github"]["configured"] is True
+    assert body["proxmox"]["configured"] is True
+    assert body["proxmox"]["web_url"] == "https://pve-ui.example.local"
+    assert body["portainer"]["configured"] is True
+    assert body["portainer"]["web_url"] == "https://port-ui.example.local"
 
-    # Initially sorted alphabetically: alpha before zeta
     proxies = client.get("/api/proxies")
     assert proxies.status_code == 200
     items = proxies.json()["items"]
     assert [i["domain_names"][0] for i in items] == ["alpha.example.local", "zeta.example.local"]
 
-    # Pin and annotate zeta (id=2)
     meta_resp = client.patch(
         "/api/proxies/2/meta",
         json={"pinned": True, "display_name": "Zeta Portal", "category": "Media"},
@@ -137,18 +213,40 @@ def test_health_and_proxy_metadata_persistence(tmp_path: Path) -> None:
     assert meta_resp.status_code == 200
     assert meta_resp.json()["pinned"] is True
 
-    # Now zeta sorts first because it is pinned
     proxies_after = client.get("/api/proxies").json()["items"]
     assert proxies_after[0]["id"] == 2
     assert proxies_after[0]["pinned"] is True
     assert proxies_after[0]["display_name"] == "Zeta Portal"
     assert proxies_after[0]["category"] == "Media"
 
-    # Partial update preserves existing display_name and category
     client.patch("/api/proxies/2/meta", json={"notes": "Runs on NAS"})
     updated = client.get("/api/proxies").json()["items"][0]
     assert updated["display_name"] == "Zeta Portal"
     assert updated["notes"] == "Runs on NAS"
+
+
+def test_proxmox_and_portainer_endpoints(tmp_path: Path) -> None:
+    client = _build_test_client(tmp_path, configured=True)
+
+    pve = client.get("/api/proxmox/overview")
+    assert pve.status_code == 200
+    assert pve.json()["error"] is None
+    assert pve.json()["web_url"] == "https://pve-ui.example.local"
+    assert pve.json()["nodes"][0]["node"] == "pve1"
+    assert pve.json()["guests"][0]["name"] == "main-server"
+
+    ctr = client.get("/api/portainer/containers")
+    assert ctr.status_code == 200
+    assert ctr.json()["error"] is None
+    assert ctr.json()["summary"]["running"] == 1
+    assert ctr.json()["web_url"] == "https://port-ui.example.local"
+
+    logs = client.get("/api/portainer/containers/app/logs?tail=100")
+    assert logs.status_code == 200
+    assert logs.json()["lines"][0]["message"] == "started ok"
+
+    bad = client.get("/api/portainer/containers/bad$id/logs")
+    assert bad.status_code == 400
 
 
 def test_issues_crud_and_degraded_mode(tmp_path: Path) -> None:
@@ -166,17 +264,17 @@ def test_issues_crud_and_degraded_mode(tmp_path: Path) -> None:
     assert closed.status_code == 200
     assert closed.json()["state"] == "closed"
 
-    # Unconfigured app returns graceful 200 with error string on GET endpoints
     unconf = _build_test_client(tmp_path / "unconf", configured=False)
-    p = unconf.get("/api/proxies")
-    assert p.status_code == 200
-    assert p.json()["configured"] is False
-    assert p.json()["error"] is not None
+    for endpoint in (
+        "/api/proxies",
+        "/api/issues",
+        "/api/proxmox/overview",
+        "/api/portainer/containers",
+    ):
+        r = unconf.get(endpoint)
+        assert r.status_code == 200
+        assert r.json()["configured"] is False
+        assert r.json()["error"] is not None
 
-    iss = unconf.get("/api/issues")
-    assert iss.status_code == 200
-    assert iss.json()["configured"] is False
-    assert iss.json()["error"] is not None
-
-    create_fail = unconf.post("/api/issues", json={"title": "Should fail"})
-    assert create_fail.status_code == 503
+    assert unconf.post("/api/issues", json={"title": "Should fail"}).status_code == 503
+    assert unconf.get("/api/portainer/containers/app/logs").status_code == 503

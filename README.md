@@ -12,7 +12,14 @@ A clean, fast home server dashboard built with **FastAPI** and **React + TypeScr
 - **GitHub Issues Action Items**
   - Connects directly to a private GitHub repository for homelab tasks (works even when your server is down).
   - Filters out pull requests automatically.
-  - Filter by open/closed state, label, or keyword; create new issues (including quick `+ Task` pre-fill from any proxy card); close/reopen issues in one click.
+  - Filter by open/closed state, label, or keyword; create new issues (including quick `+ Task` pre-fill from any proxy card, VM, or container); close/reopen issues in one click.
+- **Server Status (Proxmox)**
+  - Live CPU, memory, root disk, swap, load average, and uptime monitoring for your Proxmox host and VMs/LXCs (templates filtered out).
+  - Optional 15-second auto-refresh toggle and direct shortcut button to Proxmox Web UI.
+- **Containers & Logs (Portainer)**
+  - Live container health overview highlighting restarting/unhealthy containers first, with search, status filters, stack badges, and published ports.
+  - Built-in Docker log viewer with multiplexed stdout/stderr demuxing, ANSI stripping, tail selector (`100` / `250` / `500`), timestamps toggle, stream & keyword filtering, and copy button.
+  - Direct shortcut button to Portainer Web UI.
 - **Build-Time Testing & Single-Container Packaging**
   - Multi-stage `Dockerfile` runs frontend typecheck + Vitest tests and backend pytest unit tests during `docker build`, then copies only production artifacts into a slim runtime image.
 
@@ -30,6 +37,18 @@ All personal hostnames, repos, and credentials are supplied at runtime via envir
 | `GITHUB_ISSUES_REPO` | Repository holding action items (`owner/repo`) | — |
 | `GITHUB_TOKEN` | Fine-grained GitHub PAT with `Issues: Read & Write` | — |
 | `GITHUB_ENV_FILE` | Optional path to a mounted `.env` file providing `GITHUB_TOKEN` | — |
+| `PROXMOX_HOST` | Base URL of Proxmox API (trailing `/api2/json` stripped) | — |
+| `PROXMOX_TOKEN_ID` / `PROXMOX_TOKEN_SECRET` | Proxmox API token credentials | — |
+| `PROXMOX_WEB_URL` | Shortcut link URL for Proxmox Web UI | `PROXMOX_HOST` |
+| `PROXMOX_ENV_FILE` | Optional path to a mounted `.env` file providing Proxmox variables | — |
+| `PROXMOX_VERIFY_SSL` | Set `false` for self-signed TLS certificates | `true` |
+| `PROXMOX_CACHE_TTL_SECONDS` | Server-side cache TTL for Proxmox overview | `15` |
+| `PORTAINER_URL` | Base URL of Portainer API (trailing `/api` stripped) | — |
+| `PORTAINER_API_KEY` | Portainer API key | — |
+| `PORTAINER_ENDPOINT_ID` | Docker environment ID (auto-discovers first endpoint if unset) | auto |
+| `PORTAINER_WEB_URL` | Shortcut link URL for Portainer Web UI | `PORTAINER_URL` |
+| `PORTAINER_ENV_FILE` | Optional path to a mounted `.env` file providing Portainer variables | — |
+| `PORTAINER_VERIFY_SSL` | Set `false` for self-signed TLS certificates | `true` |
 | `DATA_DIR` | Directory for `dashboard.db` SQLite metadata | `./data` |
 
 ## Local Development
@@ -63,11 +82,7 @@ docker build -t homelab-dashboard:latest .
 python3 tests/integration/test_container.py
 ```
 
-## Deployment
-
-See `docker-compose.yml` for a generic deployment, or use `scripts/deploy-portainer.sh` with `PORTAINER_ENDPOINT_ID`, `HOST_PORT`, `NPM_BASE_URL`, `GITHUB_ISSUES_REPO`, `DATA_HOST_DIR`, `NPM_ENV_HOST_PATH`, and `GITHUB_ENV_HOST_PATH` set in your environment.
-
 ## Security Notes
 
-- Designed for **LAN / VPN-only** access in V1. If exposing publicly later, place it behind an auth proxy such as Cloudflare Access.
+- Designed for **LAN / VPN-only** access in V1/V2. If exposing publicly later, place it behind an auth proxy such as Cloudflare Access.
 - Credentials are never exposed to the browser; all external API calls run server-side.

@@ -1,9 +1,12 @@
 import type {
   ActionItem,
   ActionItemListResponse,
+  ContainerLogsResponse,
   CreateActionItemPayload,
   HealthResponse,
   IssueLabel,
+  PortainerContainerListResponse,
+  ProxmoxOverviewResponse,
   ProxyListResponse,
   ProxyMetadataUpdate,
   UpdateActionItemPayload,
@@ -83,6 +86,34 @@ export async function updateIssue(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchProxmoxOverview(refresh = false): Promise<ProxmoxOverviewResponse> {
+  const url = refresh ? "/api/proxmox/overview?refresh=true" : "/api/proxmox/overview";
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchPortainerContainers(): Promise<PortainerContainerListResponse> {
+  const res = await fetch("/api/portainer/containers");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchContainerLogs(
+  containerId: string,
+  options: { tail: number; timestamps: boolean },
+): Promise<ContainerLogsResponse> {
+  const search = new URLSearchParams({
+    tail: String(options.tail),
+    timestamps: String(options.timestamps),
+  });
+  const res = await fetch(
+    `/api/portainer/containers/${encodeURIComponent(containerId)}/logs?${search.toString()}`,
+  );
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

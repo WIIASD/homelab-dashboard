@@ -1,6 +1,12 @@
 from pathlib import Path
 
-from app.config import load_settings, normalize_npm_base_url, parse_env_file
+from app.config import (
+    load_settings,
+    normalize_npm_base_url,
+    normalize_portainer_base_url,
+    normalize_proxmox_base_url,
+    parse_env_file,
+)
 
 
 def test_parse_env_file_handles_comments_exports_and_quotes(tmp_path: Path) -> None:
@@ -25,15 +31,24 @@ def test_parse_env_file_handles_comments_exports_and_quotes(tmp_path: Path) -> N
     assert "MALFORMED_LINE" not in parsed
 
 
-def test_normalize_npm_base_url_strips_trailing_slash_and_api() -> None:
+def test_normalize_urls_strip_api_suffixes() -> None:
     assert normalize_npm_base_url("https://npm.example.local/api/") == "https://npm.example.local"
     assert normalize_npm_base_url("https://npm.example.local/api") == "https://npm.example.local"
     assert normalize_npm_base_url("http://127.0.0.1:81/") == "http://127.0.0.1:81"
     assert normalize_npm_base_url("") is None
     assert normalize_npm_base_url(None) is None
 
+    assert (
+        normalize_proxmox_base_url("https://pve.example.local:8006/api2/json/")
+        == "https://pve.example.local:8006"
+    )
+    assert (
+        normalize_portainer_base_url("https://port.example.local/api/")
+        == "https://port.example.local"
+    )
 
-def test_load_settings_uses_aliases_and_env_precedence(tmp_path: Path) -> None:
+
+def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
     npm_env = tmp_path / "npm.env"
     npm_env.write_text(
         "NPM_URL=https://old.example.local/api\n"
@@ -45,6 +60,22 @@ def test_load_settings_uses_aliases_and_env_precedence(tmp_path: Path) -> None:
     gh_env = tmp_path / "github.env"
     gh_env.write_text("GITHUB_TOKEN=tok-12345\n", encoding="utf-8")
 
+    pve_env = tmp_path / "proxmox.env"
+    pve_env.write_text(
+        "PROXMOX_HOST=https://pve.example.local:8006/api2/json\n"
+        "PROXMOX_TOKEN_ID=monitor@pam!dash\n"
+        "PROXMOX_TOKEN_SECRET=pve-secret-xyz\n"
+        "PROXMOX_INSECURE=1\n",
+        encoding="utf-8",
+    )
+    port_env = tmp_path / "portainer.env"
+    port_env.write_text(
+        "PORTAINER_URL=https://port.example.local/api/\n"
+        "PORTAINER_API_KEY=ptr-secret-abc\n"
+        "PORTAINER_INSECURE=1\n",
+        encoding="utf-8",
+    )
+
     settings = load_settings(
         {
             "NPM_ENV_FILE": str(npm_env),
@@ -52,6 +83,11 @@ def test_load_settings_uses_aliases_and_env_precedence(tmp_path: Path) -> None:
             "GITHUB_ENV_FILE": str(gh_env),
             "GITHUB_ISSUES_REPO": "example/homelab-ops",
             "NPM_CACHE_TTL_SECONDS": "120",
+            "PROXMOX_ENV_FILE": str(pve_env),
+            "PROXMOX_WEB_URL": "https://pve-ui.example.local",
+            "PORTAINER_ENV_FILE": str(port_env),
+            "PORTAINER_WEB_URL": "https://port-ui.example.local",
+            "PORTAINER_ENDPOINT_ID": "2",
         }
     )
 
@@ -61,10 +97,24 @@ def test_load_settings_uses_aliases_and_env_precedence(tmp_path: Path) -> None:
     assert settings.npm_verify_ssl is False
     assert settings.npm_cache_ttl_seconds == 120
     assert settings.npm_configured is True
+
     assert settings.github_token == "tok-12345"
     assert settings.github_issues_repo == "example/homelab-ops"
     assert settings.github_configured is True
 
+    assert settings.proxmox_url == "https://pve.example.local:8006"
+    assert settings.proxmox_web_url == "https://pve-ui.example.local"
+    assert settings.proxmox_verify_ssl is False
+    assert settings.proxmox_configured is True
+
+    assert settings.portainer_url == "https://port.example.local"
+    assert settings.portainer_web_url == "https://port-ui.example.local"
+    assert settings.portainer_endpoint_id == 2
+    assert settings.portainer_verify_ssl is False
+    assert settings.portainer_configured is True
+
     summary = settings.summary()
     assert "file-pass" not in str(summary)
     assert "tok-12345" not in str(summary)
+    assert "pve-secret-xyz" not in str(summary)
+    assert "ptr-secret-abc" not in str(summary)

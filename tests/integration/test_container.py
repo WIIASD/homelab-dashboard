@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end integration test against the built frontend + FastAPI server or container.
 
-Starts lightweight mock Nginx Proxy Manager and GitHub Issues HTTP servers on localhost,
-then verifies:
-  - SPA HTML and static asset serving
-  - /api/health status
-  - /api/proxies auth, 401 refresh retry, and response normalization
-  - PATCH /api/proxies/{id}/meta persistence in SQLite
-  - /api/issues list (filtering out PRs), POST create, and PATCH close
+Starts lightweight mock HTTP servers for Nginx Proxy Manager, GitHub Issues, Proxmox,
+and Portainer on localhost, then verifies all core V1/V2 API routes and SPA serving.
 """
 
 from __future__ import annotations
@@ -24,6 +19,11 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+
+def _docker_frame(stream_type: int, text: str) -> bytes:
+    payload = text.encode("utf-8")
+    return bytes([stream_type, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
 
 
 class MockState:
@@ -192,6 +192,129 @@ def make_github_handler(state: MockState):
     return GitHubHandler
 
 
+def make_proxmox_handler():
+    class ProxmoxHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path == "/api2/json/cluster/resources":
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "type": "node",
+                                "node": "pve1",
+                                "status": "online",
+                                "cpu": 0.08,
+                                "maxcpu": 16,
+                                "mem": 16 * 1024**3,
+                                "maxmem": 32 * 1024**3,
+                                "disk": 10 * 1024**3,
+                                "maxdisk": 80 * 1024**3,
+                                "uptime": 100000,
+                            },
+                            {
+                                "type": "qemu",
+                                "vmid": 100,
+                                "name": "main-server",
+                                "node": "pve1",
+                                "status": "running",
+                                "template": 0,
+                                "cpu": 0.05,
+                                "maxcpu": 8,
+                                "mem": 8 * 1024**3,
+                                "maxmem": 16 * 1024**3,
+                                "disk": 0,
+                                "maxdisk": 200 * 1024**3,
+                                "uptime": 50000,
+                            },
+                        ]
+                    },
+                )
+                return
+            if self.path == "/api2/json/nodes/pve1/status":
+                self._send_json(
+                    200,
+                    {
+                        "data": {
+                            "cpuinfo": {"model": "Mock Ryzen", "cores": 8, "cpus": 16},
+                            "swap": {"used": 0, "total": 8 * 1024**3},
+                            "loadavg": ["0.25", "0.20", "0.15"],
+                            "pveversion": "pve-manager/8.1.4",
+                        }
+                    },
+                )
+                return
+            self._send_json(404, {"data": None})
+
+    return ProxmoxHandler
+
+
+def make_portainer_handler():
+    class PortainerHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path == "/api/endpoints":
+                self._send_json(200, [{"Id": 2, "Name": "local"}])
+                return
+            if self.path.startswith("/api/endpoints/2/docker/containers/json"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "Id": "abc123def4567890",
+                            "Names": ["/demo-app"],
+                            "Image": "demo:latest",
+                            "State": "running",
+                            "Status": "Up 5 hours (healthy)",
+                            "Labels": {"com.docker.compose.project": "demo"},
+                            "Ports": [
+                                {
+                                    "IP": "0.0.0.0",
+                                    "PublicPort": 8080,
+                                    "PrivatePort": 80,
+                                    "Type": "tcp",
+                                }
+                            ],
+                        }
+                    ],
+                )
+                return
+            if self.path.startswith("/api/endpoints/2/docker/containers/abc123def4567890/logs"):
+                raw = _docker_frame(1, "2026-12-19T01:00:00Z Server ready\n") + _docker_frame(
+                    2, "2026-12-19T01:00:01Z Sample warning\n"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.docker.multiplexed-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._send_json(404, {"message": "not found"})
+
+    return PortainerHandler
+
+
 def http_json(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if payload is not None else {}
@@ -220,8 +343,8 @@ def run_assertions(base_url: str, state: MockState) -> None:
 
     code, health = http_json(f"{base_url}/api/health")
     assert code == 200
-    assert health["npm"]["configured"] is True
-    assert health["github"]["configured"] is True
+    for key in ("npm", "github", "proxmox", "portainer"):
+        assert health[key]["configured"] is True
 
     code, proxies = http_json(f"{base_url}/api/proxies")
     assert code == 200
@@ -229,13 +352,11 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert len(proxies["items"]) == 1
     assert proxies["items"][0]["primary_url"] == "https://app.example.local"
 
-    # Refresh triggers simulated 401 and verifies automatic re-auth retry
     code, refreshed = http_json(f"{base_url}/api/proxies?refresh=true")
     assert code == 200
     assert refreshed["cached"] is False
     assert state.npm_token_calls == 2
 
-    # Metadata persistence
     code, meta = http_json(
         f"{base_url}/api/proxies/1/meta",
         method="PATCH",
@@ -248,14 +369,12 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert after["items"][0]["pinned"] is True
     assert after["items"][0]["display_name"] == "Main App"
 
-    # Issues list excludes pull requests
     code, issues = http_json(f"{base_url}/api/issues?state=open")
     assert code == 200
     assert issues["error"] is None
     assert len(issues["items"]) == 1
     assert issues["items"][0]["number"] == 1
 
-    # Create & close issue
     code, created = http_json(
         f"{base_url}/api/issues",
         method="POST",
@@ -275,16 +394,45 @@ def run_assertions(base_url: str, state: MockState) -> None:
     _, closed_list = http_json(f"{base_url}/api/issues?state=closed")
     assert any(i["number"] == new_num for i in closed_list["items"])
 
+    # Proxmox overview
+    code, pve = http_json(f"{base_url}/api/proxmox/overview")
+    assert code == 200
+    assert pve["error"] is None
+    assert pve["nodes"][0]["node"] == "pve1"
+    assert pve["nodes"][0]["cpu_percent"] == 8.0
+    assert pve["guests"][0]["name"] == "main-server"
+
+    # Portainer containers & logs
+    code, ctrs = http_json(f"{base_url}/api/portainer/containers")
+    assert code == 200
+    assert ctrs["error"] is None
+    assert ctrs["summary"]["running"] == 1
+    cid = ctrs["items"][0]["id"]
+
+    code, logs = http_json(f"{base_url}/api/portainer/containers/{cid}/logs?tail=50")
+    assert code == 200
+    assert len(logs["lines"]) == 2
+    assert logs["lines"][0]["stream"] == "stdout"
+    assert logs["lines"][0]["message"] == "Server ready"
+    assert logs["lines"][1]["stream"] == "stderr"
+    assert logs["lines"][1]["message"] == "Sample warning"
+
 
 def main() -> None:
     state = MockState()
     npm_port = int(os.environ.get("MOCK_NPM_PORT", "18101"))
     gh_port = int(os.environ.get("MOCK_GH_PORT", "18102"))
+    pve_port = int(os.environ.get("MOCK_PVE_PORT", "18103"))
+    port_port = int(os.environ.get("MOCK_PORTAINER_PORT", "18104"))
 
-    npm_server = ThreadingHTTPServer(("127.0.0.1", npm_port), make_npm_handler(state))
-    gh_server = ThreadingHTTPServer(("127.0.0.1", gh_port), make_github_handler(state))
-    threading.Thread(target=npm_server.serve_forever, daemon=True).start()
-    threading.Thread(target=gh_server.serve_forever, daemon=True).start()
+    servers = [
+        ThreadingHTTPServer(("127.0.0.1", npm_port), make_npm_handler(state)),
+        ThreadingHTTPServer(("127.0.0.1", gh_port), make_github_handler(state)),
+        ThreadingHTTPServer(("127.0.0.1", pve_port), make_proxmox_handler()),
+        ThreadingHTTPServer(("127.0.0.1", port_port), make_portainer_handler()),
+    ]
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     target_base_url = os.environ.get("BASE_URL")
     proc: subprocess.Popen | None = None
@@ -307,6 +455,11 @@ def main() -> None:
                 "GITHUB_API_URL": f"http://127.0.0.1:{gh_port}",
                 "GITHUB_ISSUES_REPO": "test/ops",
                 "GITHUB_TOKEN": "mock-token",
+                "PROXMOX_HOST": f"http://127.0.0.1:{pve_port}",
+                "PROXMOX_TOKEN_ID": "test@pam!ro",
+                "PROXMOX_TOKEN_SECRET": "mock-pve-secret",
+                "PORTAINER_URL": f"http://127.0.0.1:{port_port}",
+                "PORTAINER_API_KEY": "mock-port-key",
                 "DATA_DIR": tmp_ctx.name,
                 "STATIC_DIR": str(static_dir),
             }
@@ -327,8 +480,8 @@ def main() -> None:
             proc.wait(timeout=5)
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
-        npm_server.shutdown()
-        gh_server.shutdown()
+        for srv in servers:
+            srv.shutdown()
 
 
 if __name__ == "__main__":

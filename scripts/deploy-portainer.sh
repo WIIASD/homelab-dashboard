@@ -10,12 +10,16 @@ set -euo pipefail
 : "${DATA_HOST_DIR:?Set DATA_HOST_DIR}"
 : "${NPM_ENV_HOST_PATH:?Set NPM_ENV_HOST_PATH}"
 : "${GITHUB_ENV_HOST_PATH:?Set GITHUB_ENV_HOST_PATH}"
+: "${PROXMOX_ENV_HOST_PATH:?Set PROXMOX_ENV_HOST_PATH}"
+: "${PORTAINER_ENV_HOST_PATH:?Set PORTAINER_ENV_HOST_PATH}"
 
 PORTAINER_API="${PORTAINER_API:-$HOME/.local/bin/portainer-api}"
 STACK_NAME="${STACK_NAME:-homelab-dashboard}"
 IMAGE_TAG="${IMAGE_TAG:-homelab-dashboard:latest}"
 HOST_PORT="${HOST_PORT:-7576}"
 NPM_VERIFY_SSL="${NPM_VERIFY_SSL:-true}"
+PROXMOX_WEB_URL="${PROXMOX_WEB_URL:-}"
+PORTAINER_WEB_URL="${PORTAINER_WEB_URL:-}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_TAR="$(mktemp /tmp/homelab-dashboard-build-XXXXXX.tar)"
@@ -23,9 +27,9 @@ trap 'rm -f "$TMP_TAR"' EXIT
 
 tar -cf "$TMP_TAR" -C "$REPO_ROOT" \
   --exclude='.git' \
-  --exclude='**/node_modules' \
-  --exclude='**/.venv' \
-  --exclude='**/__pycache__' \
+  --exclude='node_modules' \
+  --exclude='.venv' \
+  --exclude='__pycache__' \
   --exclude='frontend/dist' \
   --exclude='data' \
   .
@@ -64,11 +68,18 @@ services:
       - NPM_VERIFY_SSL=${NPM_VERIFY_SSL}
       - GITHUB_ENV_FILE=/run/secrets/github.env
       - GITHUB_ISSUES_REPO=${GITHUB_ISSUES_REPO}
+      - PROXMOX_ENV_FILE=/run/secrets/proxmox.env
+      - PROXMOX_WEB_URL=${PROXMOX_WEB_URL}
+      - PORTAINER_ENV_FILE=/run/secrets/portainer.env
+      - PORTAINER_WEB_URL=${PORTAINER_WEB_URL}
+      - PORTAINER_ENDPOINT_ID=${PORTAINER_ENDPOINT_ID}
       - DATA_DIR=/data
     volumes:
       - ${DATA_HOST_DIR}:/data
       - ${NPM_ENV_HOST_PATH}:/run/secrets/npm.env:ro
       - ${GITHUB_ENV_HOST_PATH}:/run/secrets/github.env:ro
+      - ${PROXMOX_ENV_HOST_PATH}:/run/secrets/proxmox.env:ro
+      - ${PORTAINER_ENV_HOST_PATH}:/run/secrets/portainer.env:ro
 EOF
 )"
 
