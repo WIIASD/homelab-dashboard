@@ -406,3 +406,94 @@ export interface ContainerActionResponse {
   status: string;
   message: string;
 }
+
+export interface ContainerMount {
+  type: string;
+  source: string;
+  destination: string;
+  mode: string;
+  rw: boolean;
+}
+
+export interface ContainerEnvVar {
+  name: string;
+  value: string;
+  masked: boolean;
+}
+
+export interface PortainerContainerInspectResponse {
+  id: string;
+  short_id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  stack: string | null;
+  restart_policy: string | null;
+  network_mode: string | null;
+  networks: string[];
+  command: string[];
+  entrypoint: string[];
+  compose_working_dir: string | null;
+  compose_config_files: string | null;
+  mounts: ContainerMount[];
+  ports: ContainerPort[];
+  env: ContainerEnvVar[];
+  portainer_url: string | null;
+}
+
+export interface PortainerStackSummary {
+  id: number;
+  name: string;
+  endpoint_id: number;
+  stack_type: number;
+  status: "active" | "inactive";
+  entry_point: string;
+  created_at: string | null;
+  updated_at: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  env_count: number;
+  container_count: number;
+  running_count: number;
+  container_names: string[];
+  portainer_url: string | null;
+}
+
+export interface StackSummaryCounts {
+  total: number;
+  active: number;
+  inactive: number;
+}
+
+export interface PortainerStackListResponse {
+  items: PortainerStackSummary[];
+  summary: StackSummaryCounts;
+  endpoint_id: number | null;
+  web_url: string | null;
+  fetched_at: string | null;
+  configured: boolean;
+  error: string | null;
+}
+
+export interface StackServiceDefinition {
+  name: string;
+  container_name: string | null;
+  image: string | null;
+  build: string | null;
+  restart: string | null;
+  network_mode: string | null;
+  ports: string[];
+  volumes: ContainerMount[];
+  env: ContainerEnvVar[];
+}
+
+export interface PortainerStackDetailResponse {
+  stack: PortainerStackSummary;
+  compose_content: string;
+  masked_secret_count: number;
+  services: StackServiceDefinition[];
+  env: ContainerEnvVar[];
+  containers: PortainerContainer[];
+  fetched_at: string;
+}

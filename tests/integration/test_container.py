@@ -520,6 +520,91 @@ def make_portainer_handler():
                     ],
                 )
                 return
+            if self.path == "/api/stacks":
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "Id": 1,
+                            "Name": "demo",
+                            "EndpointId": 2,
+                            "Type": 2,
+                            "Status": 1,
+                            "EntryPoint": "docker-compose.yml",
+                            "Env": [{"name": "API_TOKEN", "value": "stack-env-secret"}],
+                        },
+                        {
+                            "Id": 2,
+                            "Name": "inactive-demo",
+                            "EndpointId": 2,
+                            "Type": 2,
+                            "Status": 2,
+                            "EntryPoint": "docker-compose.yml",
+                            "Env": [],
+                        },
+                    ],
+                )
+                return
+            if self.path == "/api/stacks/1":
+                self._send_json(
+                    200,
+                    {
+                        "Id": 1,
+                        "Name": "demo",
+                        "EndpointId": 2,
+                        "Type": 2,
+                        "Status": 1,
+                        "EntryPoint": "docker-compose.yml",
+                        "Env": [{"name": "API_TOKEN", "value": "stack-env-secret"}],
+                    },
+                )
+                return
+            if self.path == "/api/stacks/1/file":
+                compose = (
+                    "services:\n"
+                    "  app:\n"
+                    "    image: demo:latest\n"
+                    "    ports:\n"
+                    "      - '8080:80'\n"
+                    "    volumes:\n"
+                    "      - /srv/demo:/data:ro\n"
+                    "    environment:\n"
+                    "      - DB_PASSWORD=supersecret\n"
+                )
+                self._send_json(200, {"StackFileContent": compose})
+                return
+            if self.path == "/api/endpoints/2/docker/containers/abc123def4567890/json":
+                self._send_json(
+                    200,
+                    {
+                        "Id": "abc123def4567890",
+                        "Name": "/demo-app",
+                        "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                        "Config": {
+                            "Image": "demo:latest",
+                            "Env": ["TZ=UTC", "DB_PASSWORD=supersecret"],
+                            "Labels": {"com.docker.compose.project": "demo"},
+                        },
+                        "HostConfig": {
+                            "RestartPolicy": {"Name": "unless-stopped"},
+                            "NetworkMode": "demo_default",
+                        },
+                        "NetworkSettings": {
+                            "Networks": {"demo_default": {}},
+                            "Ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]},
+                        },
+                        "Mounts": [
+                            {
+                                "Type": "bind",
+                                "Source": "/srv/demo",
+                                "Destination": "/data",
+                                "Mode": "ro",
+                                "RW": False,
+                            }
+                        ],
+                    },
+                )
+                return
             if self.path.startswith("/api/endpoints/2/docker/containers/abc123def4567890/logs"):
                 raw = _docker_frame(1, "2026-12-19T01:00:00Z Server ready\n") + _docker_frame(
                     2, "2026-12-19T01:00:01Z Sample warning\n"
@@ -663,7 +748,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
         assert resp.status == 200
         assert '<div id="root"></div>' in html
 
-    for spa_path in ("/actions/1", "/proxies"):
+    for spa_path in ("/actions/1", "/proxies", "/containers/stacks/1"):
         with urllib.request.urlopen(f"{base_url}{spa_path}", timeout=5) as resp:
             ctype = resp.headers.get("Content-Type", "")
             body = resp.read().decode("utf-8")
@@ -828,6 +913,28 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert logs["lines"][0]["message"] == "Server ready"
     assert logs["lines"][1]["stream"] == "stderr"
     assert logs["lines"][1]["message"] == "Sample warning"
+
+    # Portainer stacks + stack detail secret redaction + container inspect
+    code, stacks = http_json(f"{base_url}/api/portainer/stacks")
+    assert code == 200
+    assert stacks["summary"]["total"] == 2
+    assert stacks["summary"]["active"] == 1
+    assert stacks["summary"]["inactive"] == 1
+    assert "/#!/2/docker/stacks/demo?id=1&type=2&regular=true" in (
+        stacks["items"][0]["portainer_url"] or ""
+    )
+
+    code, sdetail = http_json(f"{base_url}/api/portainer/stacks/1")
+    assert code == 200
+    assert "supersecret" not in sdetail["compose_content"]
+    assert "stack-env-secret" not in json.dumps(sdetail["env"])
+    assert sdetail["masked_secret_count"] >= 2
+    assert sdetail["services"][0]["volumes"][0]["destination"] == "/data"
+
+    code, cinsp = http_json(f"{base_url}/api/portainer/containers/{cid}/inspect")
+    assert code == 200
+    assert cinsp["mounts"][0]["source"] == "/srv/demo"
+    assert "supersecret" not in json.dumps(cinsp["env"])
 
 
 def main() -> None:

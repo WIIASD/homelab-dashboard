@@ -5,7 +5,10 @@ import type {
   ContainerLogsResponse,
   HealthResponse,
   IssueLabel,
+  PortainerContainerInspectResponse,
   PortainerContainerListResponse,
+  PortainerStackDetailResponse,
+  PortainerStackListResponse,
   ProxmoxGuestDetailResponse,
   ProxmoxNodeDetailResponse,
   ProxmoxOverviewResponse,
@@ -171,6 +174,30 @@ export async function performContainerAction(
     `/api/portainer/containers/${encodeURIComponent(containerId)}/${action}`,
     { method: "POST" },
   );
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchContainerInspect(
+  containerId: string,
+): Promise<PortainerContainerInspectResponse> {
+  const res = await fetch(
+    `/api/portainer/containers/${encodeURIComponent(containerId)}/inspect`,
+  );
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchPortainerStacks(): Promise<PortainerStackListResponse> {
+  const res = await fetch("/api/portainer/stacks");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchPortainerStackDetail(
+  stackId: number,
+): Promise<PortainerStackDetailResponse> {
+  const res = await fetch(`/api/portainer/stacks/${stackId}`);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

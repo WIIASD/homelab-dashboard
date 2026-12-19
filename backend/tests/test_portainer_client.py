@@ -2,7 +2,13 @@ import httpx
 import pytest
 
 from app.config import Settings
-from app.services.portainer_client import PortainerClient, PortainerClientError, demux_docker_logs
+from app.services.portainer_client import (
+    PortainerClient,
+    PortainerClientError,
+    demux_docker_logs,
+    parse_compose_services,
+    redact_compose_yaml,
+)
 
 
 def _frame(stream_type: int, text: str) -> bytes:
@@ -154,3 +160,237 @@ async def test_portainer_client_container_actions() -> None:
     with pytest.raises(PortainerClientError) as exc_invalid:
         await client.perform_container_action("bad$id", "restart")
     assert exc_invalid.value.status_code == 400
+
+
+def test_redact_and_parse_compose_yaml() -> None:
+    compose = (
+        "services:\n"
+        "  app:\n"
+        "    image: demo/app:latest\n"
+        "    container_name: demo-app\n"
+        "    restart: unless-stopped\n"
+        "    ports:\n"
+        "      - '8080:80'\n"
+        "      - target: 9090\n"
+        "        published: 9091\n"
+        "        protocol: tcp\n"
+        "    volumes:\n"
+        "      - /srv/data:/data:ro\n"
+        "      - type: volume\n"
+        "        source: cache_vol\n"
+        "        target: /cache\n"
+        "        read_only: false\n"
+        "    environment:\n"
+        "      - TZ=UTC\n"
+        "      - DB_PASSWORD=inline-super-secret\n"
+        "      - API_TOKEN_FILE=/run/secrets/api.env\n"
+        "      - EXT_SECRET=${EXTERNAL_VAR}\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    environment:\n"
+        "      POSTGRES_PASSWORD: 'quoted-secret-value'\n"
+        "      POSTGRES_USER: postgres\n"
+    )
+    redacted, masked_count = redact_compose_yaml(compose)
+    assert masked_count == 2
+    assert "inline-super-secret" not in redacted
+    assert "quoted-secret-value" not in redacted
+    assert "DB_PASSWORD=••••••••" in redacted
+    assert "POSTGRES_PASSWORD: '••••••••'" in redacted
+    assert "API_TOKEN_FILE=/run/secrets/api.env" in redacted
+    assert "EXT_SECRET=${EXTERNAL_VAR}" in redacted
+    assert "POSTGRES_USER: postgres" in redacted
+
+    services = parse_compose_services(compose)
+    assert len(services) == 2
+    app_svc = services[0]
+    assert app_svc.image == "demo/app:latest"
+    assert app_svc.ports == ["8080:80", "9091:9090/tcp"]
+    assert len(app_svc.volumes) == 2
+    assert app_svc.volumes[0].source == "/srv/data"
+    assert app_svc.volumes[0].destination == "/data"
+    assert app_svc.volumes[0].rw is False
+    assert app_svc.volumes[1].type == "volume"
+    assert app_svc.volumes[1].rw is True
+    env_map = {e.name: e for e in app_svc.env}
+    assert env_map["DB_PASSWORD"].masked is True
+    assert env_map["DB_PASSWORD"].value == "••••••••"
+    assert env_map["API_TOKEN_FILE"].masked is False
+    assert env_map["EXT_SECRET"].masked is False
+
+
+async def test_portainer_client_stacks_and_inspect() -> None:
+    compose_file = (
+        "services:\n"
+        "  web:\n"
+        "    image: nginx:latest\n"
+        "    ports:\n"
+        "      - '8080:80'\n"
+        "    volumes:\n"
+        "      - /srv/web:/usr/share/nginx/html:ro\n"
+        "    environment:\n"
+        "      - APP_SECRET=yaml-secret\n"
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/stacks":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "Id": 7,
+                        "Name": "web-stack",
+                        "EndpointId": 2,
+                        "Type": 2,
+                        "Status": 1,
+                        "EntryPoint": "docker-compose.yml",
+                        "CreationDate": 1700000000,
+                        "UpdateDate": 1700001000,
+                        "Env": [
+                            {"name": "PUBLIC_URL", "value": "https://demo.local"},
+                            {"name": "ADMIN_PASSWORD", "value": "env-secret"},
+                        ],
+                    },
+                    {
+                        "Id": 8,
+                        "Name": "archived-stack",
+                        "EndpointId": 2,
+                        "Type": 2,
+                        "Status": 2,
+                        "EntryPoint": "docker-compose.yml",
+                        "Env": [],
+                    },
+                ],
+            )
+        if request.url.path == "/api/stacks/7":
+            return httpx.Response(
+                200,
+                json={
+                    "Id": 7,
+                    "Name": "web-stack",
+                    "EndpointId": 2,
+                    "Type": 2,
+                    "Status": 1,
+                    "EntryPoint": "docker-compose.yml",
+                    "Env": [
+                        {"name": "PUBLIC_URL", "value": "https://demo.local"},
+                        {"name": "ADMIN_PASSWORD", "value": "env-secret"},
+                    ],
+                },
+            )
+        if request.url.path == "/api/stacks/7/file":
+            return httpx.Response(200, json={"StackFileContent": compose_file})
+        if request.url.path == "/api/stacks/999":
+            return httpx.Response(404)
+        if request.url.path == "/api/endpoints/2/docker/containers/json":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "Id": "aaaa111122223333",
+                        "Names": ["/web-1"],
+                        "Image": "nginx:latest",
+                        "State": "running",
+                        "Status": "Up 1 day",
+                        "Labels": {"com.docker.compose.project": "web-stack"},
+                        "Ports": [],
+                    }
+                ],
+            )
+        if request.url.path == "/api/endpoints/2/docker/containers/aaaa111122223333/json":
+            return httpx.Response(
+                200,
+                json={
+                    "Id": "aaaa111122223333",
+                    "Name": "/web-1",
+                    "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                    "Config": {
+                        "Image": "nginx:latest",
+                        "Cmd": ["nginx", "-g", "daemon off;"],
+                        "Entrypoint": ["/docker-entrypoint.sh"],
+                        "Env": [
+                            "TZ=UTC",
+                            "AUTH_TOKEN=inspect-secret",
+                            "TOKEN_FILE=/run/secrets/token",
+                        ],
+                        "Labels": {
+                            "com.docker.compose.project": "web-stack",
+                            "com.docker.compose.project.working_dir": "/data/compose/7",
+                            "com.docker.compose.project.config_files": (
+                                "/data/compose/7/docker-compose.yml"
+                            ),
+                        },
+                    },
+                    "HostConfig": {
+                        "RestartPolicy": {"Name": "unless-stopped"},
+                        "NetworkMode": "web-stack_default",
+                    },
+                    "NetworkSettings": {
+                        "Networks": {"web-stack_default": {}},
+                        "Ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]},
+                    },
+                    "Mounts": [
+                        {
+                            "Type": "bind",
+                            "Source": "/srv/web",
+                            "Destination": "/usr/share/nginx/html",
+                            "Mode": "ro",
+                            "RW": False,
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/api/endpoints/2/docker/containers/missing/json":
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    settings = Settings(
+        portainer_url="https://port.example.local",
+        portainer_api_key="ptr-key",
+        portainer_web_url="https://port-ui.example.local",
+        portainer_endpoint_id=2,
+    )
+    client = PortainerClient(settings, transport=httpx.MockTransport(handler))
+
+    stacks, counts, endpoint_id, _ = await client.list_stacks()
+    assert endpoint_id == 2
+    assert counts.total == 2 and counts.active == 1 and counts.inactive == 1
+    assert stacks[0].name == "web-stack"
+    assert stacks[0].running_count == 1 and stacks[0].container_count == 1
+    assert (
+        stacks[0].portainer_url
+        == "https://port-ui.example.local/#!/2/docker/stacks/web-stack?id=7&type=2&regular=true"
+    )
+    assert stacks[1].name == "archived-stack" and stacks[1].status == "inactive"
+
+    detail = await client.get_stack_detail(7)
+    assert "yaml-secret" not in detail.compose_content
+    assert detail.masked_secret_count == 2
+    assert detail.services[0].volumes[0].destination == "/usr/share/nginx/html"
+    detail_env = {e.name: e for e in detail.env}
+    assert detail_env["ADMIN_PASSWORD"].masked is True
+    assert detail_env["PUBLIC_URL"].value == "https://demo.local"
+    assert len(detail.containers) == 1
+
+    with pytest.raises(PortainerClientError) as exc_stack:
+        await client.get_stack_detail(999)
+    assert exc_stack.value.status_code == 404
+
+    insp = await client.inspect_container("aaaa111122223333")
+    assert insp.name == "web-1"
+    assert insp.restart_policy == "unless-stopped"
+    assert insp.networks == ["web-stack_default"]
+    assert insp.mounts[0].destination == "/usr/share/nginx/html"
+    assert insp.mounts[0].rw is False
+    insp_env = {e.name: e for e in insp.env}
+    assert insp_env["AUTH_TOKEN"].masked is True
+    assert insp_env["TOKEN_FILE"].masked is False
+    assert insp.ports[0].public_port == 8080
+
+    with pytest.raises(PortainerClientError) as exc_bad:
+        await client.inspect_container("bad$id")
+    assert exc_bad.value.status_code == 400
+
+    with pytest.raises(PortainerClientError) as exc_missing:
+        await client.inspect_container("missing")
+    assert exc_missing.value.status_code == 404

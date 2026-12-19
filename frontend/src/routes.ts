@@ -1,12 +1,15 @@
 import type { ProxmoxSelection } from "./components/ProxmoxStatusPage";
 
 export type ActiveTab = "server" | "proxies" | "actions" | "containers";
+export type ContainersView = "containers" | "stacks";
 
 export interface RouteState {
   tab: ActiveTab;
   issueNumber: number | null;
   commentId: number | null;
   proxmoxSelection: ProxmoxSelection;
+  containersView: ContainersView;
+  stackId: number | null;
 }
 
 export function normalizeLegacyHash(hash: string): string | null {
@@ -36,39 +39,52 @@ export function parseRoute(pathname: string, hash: string): RouteState {
   const commentMatch = effectiveHash.match(/^#comment-(\d+)$/);
   const commentId = commentMatch ? Number(commentMatch[1]) : null;
 
+  const base: Omit<RouteState, "tab"> = {
+    issueNumber: null,
+    commentId: null,
+    proxmoxSelection: null,
+    containersView: "containers",
+    stackId: null,
+  };
+
   if (path === "/proxies") {
-    return { tab: "proxies", issueNumber: null, commentId: null, proxmoxSelection: null };
+    return { ...base, tab: "proxies" };
+  }
+  const stackMatch = path.match(/^\/containers\/stacks\/(\d+)$/);
+  if (stackMatch) {
+    return {
+      ...base,
+      tab: "containers",
+      containersView: "stacks",
+      stackId: Number(stackMatch[1]),
+    };
+  }
+  if (path === "/containers/stacks") {
+    return { ...base, tab: "containers", containersView: "stacks" };
   }
   if (path === "/containers") {
-    return { tab: "containers", issueNumber: null, commentId: null, proxmoxSelection: null };
+    return { ...base, tab: "containers" };
   }
   const issueMatch = path.match(/^\/actions\/(\d+)$/);
   if (issueMatch) {
-    return {
-      tab: "actions",
-      issueNumber: Number(issueMatch[1]),
-      commentId,
-      proxmoxSelection: null,
-    };
+    return { ...base, tab: "actions", issueNumber: Number(issueMatch[1]), commentId };
   }
   if (path === "/actions") {
-    return { tab: "actions", issueNumber: null, commentId: null, proxmoxSelection: null };
+    return { ...base, tab: "actions" };
   }
   const nodeMatch = path.match(/^\/server\/node\/([^/]+)$/);
   if (nodeMatch) {
     return {
+      ...base,
       tab: "server",
-      issueNumber: null,
-      commentId: null,
       proxmoxSelection: { kind: "node", node: decodeURIComponent(nodeMatch[1]) },
     };
   }
   const guestMatch = path.match(/^\/server\/(qemu|lxc)\/([^/]+)\/(\d+)$/);
   if (guestMatch) {
     return {
+      ...base,
       tab: "server",
-      issueNumber: null,
-      commentId: null,
       proxmoxSelection: {
         kind: "guest",
         guestType: guestMatch[1] as "qemu" | "lxc",
@@ -77,5 +93,5 @@ export function parseRoute(pathname: string, hash: string): RouteState {
       },
     };
   }
-  return { tab: "server", issueNumber: null, commentId: null, proxmoxSelection: null };
+  return { ...base, tab: "server" };
 }

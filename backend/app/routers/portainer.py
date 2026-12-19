@@ -8,7 +8,11 @@ from app.models import (
     ContainerActionResponse,
     ContainerLogsResponse,
     ContainerSummary,
+    PortainerContainerInspectResponse,
     PortainerContainerListResponse,
+    PortainerStackDetailResponse,
+    PortainerStackListResponse,
+    StackSummaryCounts,
 )
 from app.services.portainer_client import PortainerClientError
 
@@ -94,3 +98,63 @@ async def perform_container_action(
         status="ok",
         message=message,
     )
+
+
+@router.get("/containers/{container_id}/inspect", response_model=PortainerContainerInspectResponse)
+async def inspect_container(
+    container_id: str,
+    request: Request,
+) -> PortainerContainerInspectResponse:
+    client = request.app.state.portainer_client
+    try:
+        return await client.inspect_container(container_id=container_id)
+    except PortainerClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/stacks", response_model=PortainerStackListResponse)
+async def list_stacks(request: Request) -> PortainerStackListResponse:
+    settings = request.app.state.settings
+    client = request.app.state.portainer_client
+
+    if not settings.portainer_configured:
+        return PortainerStackListResponse(
+            items=[],
+            summary=StackSummaryCounts(),
+            web_url=client.web_url,
+            configured=False,
+            error="Portainer API is not configured. Set PORTAINER_URL and PORTAINER_API_KEY.",
+        )
+
+    try:
+        items, summary, endpoint_id, fetched_at = await client.list_stacks()
+    except PortainerClientError as exc:
+        return PortainerStackListResponse(
+            items=[],
+            summary=StackSummaryCounts(),
+            web_url=client.web_url,
+            configured=True,
+            error=str(exc),
+        )
+
+    return PortainerStackListResponse(
+        items=items,
+        summary=summary,
+        endpoint_id=endpoint_id,
+        web_url=client.web_url,
+        fetched_at=fetched_at,
+        configured=True,
+        error=None,
+    )
+
+
+@router.get("/stacks/{stack_id}", response_model=PortainerStackDetailResponse)
+async def get_stack_detail(
+    stack_id: int,
+    request: Request,
+) -> PortainerStackDetailResponse:
+    client = request.app.state.portainer_client
+    try:
+        return await client.get_stack_detail(stack_id=stack_id)
+    except PortainerClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

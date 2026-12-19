@@ -5,6 +5,7 @@ import {
   fetchIssueLabels,
   fetchIssues,
   fetchPortainerContainers,
+  fetchPortainerStacks,
   fetchProxmoxOverview,
   fetchProxies,
   updateProxyMetadata,
@@ -21,10 +22,12 @@ import type {
   HealthResponse,
   IssueLabel,
   PortainerContainer,
+  PortainerStackSummary,
   ProxmoxGuest,
   ProxmoxNode,
   ProxyHost,
   ProxyMetadataUpdate,
+  StackSummaryCounts,
 } from "./types";
 
 function StatusPill({
@@ -61,6 +64,7 @@ function StatusPill({
 }
 
 const EMPTY_SUMMARY: ContainerSummary = { total: 0, running: 0, attention: 0, stopped: 0 };
+const EMPTY_STACK_SUMMARY: StackSummaryCounts = { total: 0, active: 0, inactive: 0 };
 
 export function App() {
   const [route, setRoute] = useState<RouteState>(() =>
@@ -101,6 +105,11 @@ export function App() {
   const [portainerConfigured, setPortainerConfigured] = useState(false);
   const [containersError, setContainersError] = useState<string | null>(null);
   const [containersFetchedAt, setContainersFetchedAt] = useState<string | null>(null);
+
+  const [stacks, setStacks] = useState<PortainerStackSummary[]>([]);
+  const [stacksSummary, setStacksSummary] = useState<StackSummaryCounts>(EMPTY_STACK_SUMMARY);
+  const [stacksLoading, setStacksLoading] = useState(true);
+  const [stacksError, setStacksError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
@@ -205,6 +214,19 @@ export function App() {
     }
   }, []);
 
+  const loadStacks = useCallback(async () => {
+    try {
+      const data = await fetchPortainerStacks();
+      setStacks(data.items);
+      setStacksSummary(data.summary);
+      setStacksError(data.error);
+    } catch (err) {
+      setStacksError(err instanceof Error ? err.message : "Failed to load stacks");
+    } finally {
+      setStacksLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchHealth()
       .then(setHealth)
@@ -215,7 +237,8 @@ export function App() {
     loadProxies(false);
     loadProxmox(false);
     loadContainers();
-  }, [loadProxies, loadProxmox, loadContainers]);
+    loadStacks();
+  }, [loadProxies, loadProxmox, loadContainers, loadStacks]);
 
   useEffect(() => {
     loadIssues();
@@ -236,6 +259,7 @@ export function App() {
       loadIssues(),
       loadProxmox(true),
       loadContainers(),
+      loadStacks(),
       fetchIssueLabels().then(setLabels).catch(() => {}),
     ]);
     setRefreshing(false);
@@ -502,15 +526,27 @@ export function App() {
           <PortainerContainersPage
             containers={containers}
             summary={containerSummary}
+            stacks={stacks}
+            stacksSummary={stacksSummary}
+            stacksLoading={stacksLoading}
+            stacksError={stacksError}
+            activeSubTab={route.containersView}
+            selectedStackId={route.stackId}
             webUrl={portainerWebUrl}
             loading={containersLoading}
             configured={portainerConfigured}
             error={containersError}
             fetchedAt={containersFetchedAt}
             refreshing={refreshing}
+            onSelectSubTab={(view) =>
+              navigate(view === "stacks" ? "/containers/stacks" : "/containers")
+            }
+            onSelectStack={(id) =>
+              navigate(id === null ? "/containers/stacks" : `/containers/stacks/${id}`)
+            }
             onRefresh={async () => {
               setRefreshing(true);
-              await loadContainers();
+              await Promise.all([loadContainers(), loadStacks()]);
               setRefreshing(false);
             }}
           />

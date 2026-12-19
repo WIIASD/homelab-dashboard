@@ -5,6 +5,9 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FolderOpen,
+  Layers,
+  Lock,
   Play,
   RefreshCw,
   RotateCw,
@@ -13,27 +16,41 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { fetchContainerLogs, performContainerAction } from "../api";
+import { fetchContainerInspect, fetchContainerLogs, performContainerAction } from "../api";
+import type { ContainersView } from "../routes";
 import type {
   ContainerLogLine,
   ContainerSummary,
   PortainerContainer,
+  PortainerContainerInspectResponse,
+  PortainerStackSummary,
+  StackSummaryCounts,
 } from "../types";
+import { PortainerStacksView } from "./PortainerStacksView";
 import { StatusBanner } from "./StatusBanner";
 
 type ContainerFilter = "all" | "running" | "attention" | "stopped";
 type StreamFilter = "all" | "stdout" | "stderr";
+type PanelTab = "logs" | "config";
 type PendingConfirm = { id: string; action: "stop" | "restart" } | null;
 
 interface PortainerContainersPageProps {
   containers: PortainerContainer[];
   summary: ContainerSummary;
+  stacks: PortainerStackSummary[];
+  stacksSummary: StackSummaryCounts;
+  stacksLoading: boolean;
+  stacksError: string | null;
+  activeSubTab: ContainersView;
+  selectedStackId: number | null;
   webUrl: string | null;
   loading: boolean;
   configured: boolean;
   error: string | null;
   fetchedAt: string | null;
   refreshing: boolean;
+  onSelectSubTab: (view: ContainersView) => void;
+  onSelectStack: (stackId: number | null) => void;
   onRefresh: () => void;
 }
 
@@ -58,17 +75,26 @@ function formatPorts(container: PortainerContainer): string[] {
 export function PortainerContainersPage({
   containers,
   summary,
+  stacks,
+  stacksSummary,
+  stacksLoading,
+  stacksError,
+  activeSubTab,
+  selectedStackId,
   webUrl,
   loading,
   configured,
   error,
   fetchedAt,
   refreshing,
+  onSelectSubTab,
+  onSelectStack,
   onRefresh,
 }: PortainerContainersPageProps) {
   const [filter, setFilter] = useState<ContainerFilter>("all");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<PortainerContainer | null>(null);
+  const [panelTab, setPanelTab] = useState<PanelTab>("logs");
 
   const [tail, setTail] = useState(250);
   const [timestamps, setTimestamps] = useState(true);
@@ -79,12 +105,24 @@ export function PortainerContainersPage({
   const [logsError, setLogsError] = useState<string | null>(null);
   const [copiedLogs, setCopiedLogs] = useState(false);
 
+  const [inspectData, setInspectData] = useState<PortainerContainerInspectResponse | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
   const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
   const [actionNotice, setActionNotice] = useState<{
     tone: "ok" | "error";
     text: string;
   } | null>(null);
+
+  const stackByName = useMemo(() => {
+    const map = new Map<string, PortainerStackSummary>();
+    for (const s of stacks) {
+      map.set(s.name, s);
+    }
+    return map;
+  }, [stacks]);
 
   const filteredContainers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -118,11 +156,37 @@ export function PortainerContainersPage({
     }
   };
 
-  useEffect(() => {
-    if (selected) {
-      loadLogs(selected, tail, timestamps);
+  const loadInspect = async (container: PortainerContainer) => {
+    setInspectLoading(true);
+    setInspectError(null);
+    try {
+      const data = await fetchContainerInspect(container.id);
+      setInspectData(data);
+    } catch (err) {
+      setInspectData(null);
+      setInspectError(err instanceof Error ? err.message : "Failed to inspect container");
+    } finally {
+      setInspectLoading(false);
     }
-  }, [selected, tail, timestamps]);
+  };
+
+  useEffect(() => {
+    if (!selected) return;
+    if (panelTab === "logs") {
+      loadLogs(selected, tail, timestamps);
+    } else {
+      loadInspect(selected);
+    }
+  }, [selected, panelTab, tail, timestamps]);
+
+  const handleInspectFromStack = (containerId: string) => {
+    const matched = containers.find((c) => c.id === containerId) ?? null;
+    if (matched) {
+      setSelected(matched);
+      setPanelTab("config");
+    }
+    onSelectSubTab("containers");
+  };
 
   const executeAction = async (
     container: PortainerContainer,
@@ -230,7 +294,63 @@ export function PortainerContainersPage({
         </div>
       )}
 
-      {/* Summary pills */}
+      {/* Sub-tabs */}
+      <div
+        role="tablist"
+        aria-label="Portainer sections"
+        className="flex items-center gap-2 border-b border-slate-800 pb-3"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "containers"}
+          onClick={() => onSelectSubTab("containers")}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+            activeSubTab === "containers"
+              ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-100"
+              : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+          }`}
+        >
+          <Box className="h-3.5 w-3.5" />
+          Containers
+          <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            {summary.total}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "stacks"}
+          onClick={() => onSelectSubTab("stacks")}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+            activeSubTab === "stacks"
+              ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-100"
+              : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          Stacks
+          <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            {stacksSummary.total}
+          </span>
+        </button>
+      </div>
+
+      {activeSubTab === "stacks" ? (
+        <PortainerStacksView
+          stacks={stacks}
+          summary={stacksSummary}
+          loading={stacksLoading}
+          configured={configured}
+          error={stacksError}
+          selectedStackId={selectedStackId}
+          onSelectStack={onSelectStack}
+          onInspectContainer={handleInspectFromStack}
+        />
+      ) : (
+        <>
+          {/* Summary pills */}
       <div className="flex flex-wrap items-center gap-2">
         {(
           [
@@ -331,11 +451,22 @@ export function PortainerContainersPage({
                         >
                           {container.health ?? container.state}
                         </span>
-                        {container.stack && (
-                          <span className="rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] text-indigo-300">
-                            {container.stack}
-                          </span>
-                        )}
+                        {container.stack &&
+                          (stackByName.has(container.stack) ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectStack(stackByName.get(container.stack!)!.id)}
+                              aria-label={`Open stack ${container.stack}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] text-indigo-300 transition hover:border-indigo-400 hover:bg-indigo-500/20 hover:text-indigo-100"
+                            >
+                              <Layers className="h-2.5 w-2.5" />
+                              {container.stack}
+                            </button>
+                          ) : (
+                            <span className="rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] text-indigo-300">
+                              {container.stack}
+                            </span>
+                          ))}
                       </div>
 
                       <p className="mt-1 truncate font-mono text-[11px] text-slate-400">
@@ -356,16 +487,36 @@ export function PortainerContainersPage({
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setSelected(container)}
+                        onClick={() => {
+                          setSelected(container);
+                          setPanelTab("logs");
+                        }}
                         aria-label={`View logs for ${container.name}`}
                         className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                          active
+                          active && panelTab === "logs"
                             ? "border-indigo-500 bg-indigo-600 text-white"
                             : "border-slate-700 bg-slate-950/60 text-slate-200 hover:border-indigo-500/50 hover:text-indigo-200"
                         }`}
                       >
                         <Terminal className="h-3 w-3" />
                         Logs
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelected(container);
+                          setPanelTab("config");
+                        }}
+                        aria-label={`View config for ${container.name}`}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          active && panelTab === "config"
+                            ? "border-indigo-500 bg-indigo-600 text-white"
+                            : "border-slate-700 bg-slate-950/60 text-slate-200 hover:border-indigo-500/50 hover:text-indigo-200"
+                        }`}
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        Config
                       </button>
 
                       {container.portainer_url && (
@@ -465,45 +616,61 @@ export function PortainerContainersPage({
           )}
         </div>
 
-        {/* Log viewer panel */}
+        {/* Inspector panel (Logs | Config & Mounts) */}
         <aside className="lg:col-span-5">
           <div className="sticky top-20 flex flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-100">
-                  <Terminal className="h-4 w-4 text-indigo-400" />
-                  {selected ? selected.name : "Container Logs"}
+                  {panelTab === "config" ? (
+                    <FolderOpen className="h-4 w-4 text-indigo-400" />
+                  ) : (
+                    <Terminal className="h-4 w-4 text-indigo-400" />
+                  )}
+                  {selected ? selected.name : "Container Inspector"}
                 </h3>
                 <p className="text-[11px] text-slate-400">
                   {selected
-                    ? `${selected.status} · showing ${visibleLogs.length} lines`
-                    : "Select a container to inspect recent logs"}
+                    ? panelTab === "logs"
+                      ? `${selected.status} · showing ${visibleLogs.length} lines`
+                      : `${selected.status} · mounts, config & env`
+                    : "Select a container to inspect logs or mounts"}
                 </p>
               </div>
 
               {selected && (
                 <div className="flex items-center gap-1">
+                  {panelTab === "logs" && (
+                    <button
+                      type="button"
+                      onClick={handleCopyLogs}
+                      disabled={visibleLogs.length === 0}
+                      aria-label="Copy logs"
+                      className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      {copiedLogs ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={handleCopyLogs}
-                    disabled={visibleLogs.length === 0}
-                    aria-label="Copy logs"
+                    onClick={() =>
+                      panelTab === "logs"
+                        ? loadLogs(selected, tail, timestamps)
+                        : loadInspect(selected)
+                    }
+                    disabled={panelTab === "logs" ? logsLoading : inspectLoading}
+                    aria-label={panelTab === "logs" ? "Refresh logs" : "Refresh config"}
                     className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                   >
-                    {copiedLogs ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => loadLogs(selected, tail, timestamps)}
-                    disabled={logsLoading}
-                    aria-label="Refresh logs"
-                    className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${logsLoading ? "animate-spin" : ""}`} />
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        (panelTab === "logs" ? logsLoading : inspectLoading) ? "animate-spin" : ""
+                      }`}
+                    />
                   </button>
                 </div>
               )}
@@ -511,92 +678,283 @@ export function PortainerContainersPage({
 
             {selected && (
               <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={tail}
-                    onChange={(e) => setTail(Number(e.target.value))}
-                    aria-label="Tail lines"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-indigo-500"
+                <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setPanelTab("logs")}
+                    className={`flex-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                      panelTab === "logs"
+                        ? "bg-slate-800 text-slate-100"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
                   >
-                    <option value={100}>Last 100</option>
-                    <option value={250}>Last 250</option>
-                    <option value={500}>Last 500</option>
-                  </select>
-
-                  <select
-                    value={streamFilter}
-                    onChange={(e) => setStreamFilter(e.target.value as StreamFilter)}
-                    aria-label="Log stream filter"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-indigo-500"
+                    Logs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPanelTab("config")}
+                    className={`flex-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                      panelTab === "config"
+                        ? "bg-slate-800 text-slate-100"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
                   >
-                    <option value="all">All streams</option>
-                    <option value="stdout">stdout</option>
-                    <option value="stderr">stderr</option>
-                  </select>
-
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
-                    <input
-                      type="checkbox"
-                      checked={timestamps}
-                      onChange={(e) => setTimestamps(e.target.checked)}
-                      className="rounded border-slate-600 bg-slate-950"
-                    />
-                    Timestamps
-                  </label>
+                    Config &amp; Mounts
+                  </button>
                 </div>
 
-                <input
-                  type="search"
-                  value={logSearch}
-                  onChange={(e) => setLogSearch(e.target.value)}
-                  placeholder="Filter log lines..."
-                  aria-label="Filter log lines"
-                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-indigo-500"
-                />
+                {panelTab === "logs" ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={tail}
+                        onChange={(e) => setTail(Number(e.target.value))}
+                        aria-label="Tail lines"
+                        className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-indigo-500"
+                      >
+                        <option value={100}>Last 100</option>
+                        <option value={250}>Last 250</option>
+                        <option value={500}>Last 500</option>
+                      </select>
 
-                {logsError ? (
-                  <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
-                    {logsError}
-                  </p>
-                ) : logsLoading ? (
-                  <div className="h-80 animate-pulse rounded-xl bg-slate-950" />
-                ) : (
-                  <div className="max-h-[32rem] overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed">
-                    {visibleLogs.length === 0 ? (
-                      <p className="text-slate-500">No log lines returned.</p>
+                      <select
+                        value={streamFilter}
+                        onChange={(e) => setStreamFilter(e.target.value as StreamFilter)}
+                        aria-label="Log stream filter"
+                        className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-indigo-500"
+                      >
+                        <option value="all">All streams</option>
+                        <option value="stdout">stdout</option>
+                        <option value="stderr">stderr</option>
+                      </select>
+
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+                        <input
+                          type="checkbox"
+                          checked={timestamps}
+                          onChange={(e) => setTimestamps(e.target.checked)}
+                          className="rounded border-slate-600 bg-slate-950"
+                        />
+                        Timestamps
+                      </label>
+                    </div>
+
+                    <input
+                      type="search"
+                      value={logSearch}
+                      onChange={(e) => setLogSearch(e.target.value)}
+                      placeholder="Filter log lines..."
+                      aria-label="Filter log lines"
+                      className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-indigo-500"
+                    />
+
+                    {logsError ? (
+                      <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                        {logsError}
+                      </p>
+                    ) : logsLoading ? (
+                      <div className="h-80 animate-pulse rounded-xl bg-slate-950" />
                     ) : (
-                      visibleLogs.map((line, idx) => (
-                        <div
-                          key={`${idx}-${line.timestamp ?? ""}`}
-                          className={`whitespace-pre-wrap break-all ${
-                            line.stream === "stderr" ? "text-rose-300" : "text-slate-200"
-                          }`}
-                        >
-                          {line.timestamp && (
-                            <span className="mr-2 select-none text-slate-500">
-                              {line.timestamp.replace("T", " ").replace("Z", "")}
-                            </span>
-                          )}
-                          <span>{line.message}</span>
-                        </div>
-                      ))
+                      <div className="max-h-[32rem] overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed">
+                        {visibleLogs.length === 0 ? (
+                          <p className="text-slate-500">No log lines returned.</p>
+                        ) : (
+                          visibleLogs.map((line, idx) => (
+                            <div
+                              key={`${idx}-${line.timestamp ?? ""}`}
+                              className={`whitespace-pre-wrap break-all ${
+                                line.stream === "stderr" ? "text-rose-300" : "text-slate-200"
+                              }`}
+                            >
+                              {line.timestamp && (
+                                <span className="mr-2 select-none text-slate-500">
+                                  {line.timestamp.replace("T", " ").replace("Z", "")}
+                                </span>
+                              )}
+                              <span>{line.message}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
                     )}
+                  </>
+                ) : inspectError ? (
+                  <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                    {inspectError}
+                  </p>
+                ) : inspectLoading ? (
+                  <div className="h-80 animate-pulse rounded-xl bg-slate-950" />
+                ) : inspectData ? (
+                  <div className="max-h-[36rem] space-y-4 overflow-auto pr-1 text-[11px]">
+                    {/* Mounts */}
+                    <div className="space-y-1.5">
+                      <h4 className="font-semibold text-slate-200">
+                        Volume / Path Mappings ({inspectData.mounts.length})
+                      </h4>
+                      {inspectData.mounts.length === 0 ? (
+                        <p className="text-slate-500">No mounts configured.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {inspectData.mounts.map((m, idx) => (
+                            <div
+                              key={`${m.source}-${m.destination}-${idx}`}
+                              className="rounded-lg border border-slate-800 bg-slate-950/70 p-2 font-mono"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] uppercase text-slate-500">
+                                  {m.type}
+                                </span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9px] font-medium uppercase ${
+                                    m.rw
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : "bg-amber-500/15 text-amber-300"
+                                  }`}
+                                >
+                                  {m.rw ? "rw" : "ro"}
+                                </span>
+                              </div>
+                              <p className="mt-1 break-all text-slate-300">
+                                {m.source || "(anonymous)"}
+                              </p>
+                              <p className="break-all text-indigo-300">→ {m.destination}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Configuration */}
+                    <div className="space-y-1.5">
+                      <h4 className="font-semibold text-slate-200">Configuration</h4>
+                      <dl className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70">
+                        <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                          <dt className="text-slate-500">Image</dt>
+                          <dd className="break-all text-right font-mono text-slate-200">
+                            {inspectData.image}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                          <dt className="text-slate-500">Restart</dt>
+                          <dd className="font-mono text-slate-200">
+                            {inspectData.restart_policy ?? "—"}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                          <dt className="text-slate-500">Networks</dt>
+                          <dd className="break-all text-right font-mono text-slate-200">
+                            {inspectData.networks.length > 0
+                              ? inspectData.networks.join(", ")
+                              : (inspectData.network_mode ?? "—")}
+                          </dd>
+                        </div>
+                        {inspectData.stack && (
+                          <div className="flex items-center justify-between gap-3 px-2.5 py-1.5">
+                            <dt className="text-slate-500">Stack</dt>
+                            <dd>
+                              {stackByName.has(inspectData.stack) ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectStack(stackByName.get(inspectData.stack!)!.id)
+                                  }
+                                  className="inline-flex items-center gap-1 font-mono text-indigo-300 hover:underline"
+                                >
+                                  <Layers className="h-3 w-3" />
+                                  {inspectData.stack}
+                                </button>
+                              ) : (
+                                <span className="font-mono text-slate-200">
+                                  {inspectData.stack}
+                                </span>
+                              )}
+                            </dd>
+                          </div>
+                        )}
+                        {inspectData.compose_working_dir && (
+                          <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                            <dt className="text-slate-500">Working Dir</dt>
+                            <dd className="break-all text-right font-mono text-slate-300">
+                              {inspectData.compose_working_dir}
+                            </dd>
+                          </div>
+                        )}
+                        {inspectData.compose_config_files && (
+                          <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                            <dt className="text-slate-500">Compose File</dt>
+                            <dd className="break-all text-right font-mono text-slate-300">
+                              {inspectData.compose_config_files}
+                            </dd>
+                          </div>
+                        )}
+                        {inspectData.entrypoint.length > 0 && (
+                          <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                            <dt className="text-slate-500">Entrypoint</dt>
+                            <dd className="break-all text-right font-mono text-slate-300">
+                              {inspectData.entrypoint.join(" ")}
+                            </dd>
+                          </div>
+                        )}
+                        {inspectData.command.length > 0 && (
+                          <div className="flex justify-between gap-3 px-2.5 py-1.5">
+                            <dt className="text-slate-500">Command</dt>
+                            <dd className="break-all text-right font-mono text-slate-300">
+                              {inspectData.command.join(" ")}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+
+                    {/* Env Vars */}
+                    <div className="space-y-1.5">
+                      <h4 className="font-semibold text-slate-200">
+                        Environment ({inspectData.env.length})
+                      </h4>
+                      {inspectData.env.length === 0 ? (
+                        <p className="text-slate-500">No environment variables.</p>
+                      ) : (
+                        <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70 font-mono text-[10px]">
+                          {inspectData.env.map((e) => (
+                            <div
+                              key={e.name}
+                              className="flex items-start justify-between gap-2 px-2.5 py-1.5"
+                            >
+                              <span className="shrink-0 text-slate-300">{e.name}</span>
+                              {e.masked ? (
+                                <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-amber-200">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  {e.value}
+                                </span>
+                              ) : (
+                                <span className="break-all text-right text-slate-400">
+                                  {e.value || '""'}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
+                ) : null}
               </>
             )}
 
             {!selected && (
               <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/50 text-center">
                 <p className="px-4 text-xs text-slate-500">
-                  Click <span className="font-semibold text-slate-300">Logs</span> on any container
-                  to inspect stdout and stderr without logging into Portainer.
+                  Click <span className="font-semibold text-slate-300">Logs</span> or{" "}
+                  <span className="font-semibold text-slate-300">Config</span> on any container to
+                  inspect stdout/stderr, mounts, and settings without logging into Portainer.
                 </p>
               </div>
             )}
           </div>
         </aside>
       </div>
+        </>
+      )}
     </div>
   );
 }

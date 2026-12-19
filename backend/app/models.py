@@ -437,6 +437,97 @@ class ContainerActionResponse(BaseModel):
     message: str
 
 
+class ContainerMount(BaseModel):
+    type: str = "bind"
+    source: str = ""
+    destination: str
+    mode: str = ""
+    rw: bool = True
+
+
+class ContainerEnvVar(BaseModel):
+    name: str
+    value: str
+    masked: bool = False
+
+
+class PortainerContainerInspectResponse(BaseModel):
+    id: str
+    short_id: str
+    name: str
+    image: str
+    state: str
+    status: str
+    stack: str | None = None
+    restart_policy: str | None = None
+    network_mode: str | None = None
+    networks: list[str] = Field(default_factory=list)
+    command: list[str] = Field(default_factory=list)
+    entrypoint: list[str] = Field(default_factory=list)
+    compose_working_dir: str | None = None
+    compose_config_files: str | None = None
+    mounts: list[ContainerMount] = Field(default_factory=list)
+    ports: list[ContainerPort] = Field(default_factory=list)
+    env: list[ContainerEnvVar] = Field(default_factory=list)
+    portainer_url: str | None = None
+
+
+class PortainerStackSummary(BaseModel):
+    id: int
+    name: str
+    endpoint_id: int
+    stack_type: int = 2
+    status: Literal["active", "inactive"]
+    entry_point: str = "docker-compose.yml"
+    created_at: str | None = None
+    updated_at: str | None = None
+    created_by: str | None = None
+    updated_by: str | None = None
+    env_count: int = 0
+    container_count: int = 0
+    running_count: int = 0
+    container_names: list[str] = Field(default_factory=list)
+    portainer_url: str | None = None
+
+
+class StackSummaryCounts(BaseModel):
+    total: int = 0
+    active: int = 0
+    inactive: int = 0
+
+
+class PortainerStackListResponse(BaseModel):
+    items: list[PortainerStackSummary]
+    summary: StackSummaryCounts = Field(default_factory=StackSummaryCounts)
+    endpoint_id: int | None = None
+    web_url: str | None = None
+    fetched_at: str | None = None
+    configured: bool
+    error: str | None = None
+
+
+class StackServiceDefinition(BaseModel):
+    name: str
+    container_name: str | None = None
+    image: str | None = None
+    build: str | None = None
+    restart: str | None = None
+    network_mode: str | None = None
+    ports: list[str] = Field(default_factory=list)
+    volumes: list[ContainerMount] = Field(default_factory=list)
+    env: list[ContainerEnvVar] = Field(default_factory=list)
+
+
+class PortainerStackDetailResponse(BaseModel):
+    stack: PortainerStackSummary
+    compose_content: str
+    masked_secret_count: int = 0
+    services: list[StackServiceDefinition] = Field(default_factory=list)
+    env: list[ContainerEnvVar] = Field(default_factory=list)
+    containers: list[PortainerContainer] = Field(default_factory=list)
+    fetched_at: str
+
+
 class IntegrationStatus(BaseModel):
     configured: bool
     base_url: str | None = None

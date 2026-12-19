@@ -3,15 +3,54 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
+import yaml
 
 from app.config import Settings
-from app.models import ContainerLogLine, ContainerPort, ContainerSummary, PortainerContainer
+from app.models import (
+    ContainerEnvVar,
+    ContainerLogLine,
+    ContainerMount,
+    ContainerPort,
+    ContainerSummary,
+    PortainerContainer,
+    PortainerContainerInspectResponse,
+    PortainerStackDetailResponse,
+    PortainerStackSummary,
+    StackServiceDefinition,
+    StackSummaryCounts,
+)
 
 _CONTAINER_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TIMESTAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s?(.*)$")
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:PASS|PASSWORD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|COOKIE|CREDENTIAL|AUTH|JWT|SIGNING)",
+    re.IGNORECASE,
+)
+_SAFE_KEY_SUFFIXES = (
+    "_FILE",
+    "_PATH",
+    "_MODE",
+    "_DRIVER",
+    "_USER",
+    "_USERNAME",
+    "_URL",
+    "_HOST",
+    "_PORT",
+    "_ENABLED",
+    "_DISABLE",
+)
+_MASK_VALUE = "••••••••"
+_ENV_BLOCK_RE = re.compile(r"^environment\s*:\s*(?:#.*)?$")
+_ENV_LIST_RE = re.compile(
+    r'^(\s*-\s*)([\"\']?)([A-Za-z_][A-Za-z0-9_.-]*)=(.*?)(\s+#.*)?$'
+)
+_ENV_MAP_RE = re.compile(
+    r'^(\s*)([\"\']?)([A-Za-z_][A-Za-z0-9_.-]*)(\2)(\s*:\s*)(.*?)(\s+#.*)?$'
+)
 
 
 class PortainerClientError(Exception):
@@ -154,6 +193,307 @@ def demux_docker_logs(raw: bytes, has_timestamps: bool = True) -> list[Container
     for line in text.splitlines():
         lines.append(_split_log_line("stdout", line, has_timestamps))
     return lines
+
+
+def _epoch_to_iso(raw: Any) -> str | None:
+    if isinstance(raw, (int, float)) and raw > 0:
+        return datetime.fromtimestamp(raw, tz=timezone.utc).isoformat()
+    return None
+
+
+def _build_stack_url(
+    web_url: str | None, endpoint_id: int, name: str, stack_id: int, stack_type: int
+) -> str | None:
+    if not web_url:
+        return None
+    encoded = quote(name, safe="")
+    return (
+        f"{web_url.rstrip('/')}/#!/{endpoint_id}/docker/stacks/{encoded}"
+        f"?id={stack_id}&type={stack_type}&regular=true"
+    )
+
+
+def is_sensitive_env_key(key: str) -> bool:
+    if key.upper().endswith(_SAFE_KEY_SUFFIXES):
+        return False
+    return bool(_SENSITIVE_KEY_RE.search(key))
+
+
+def mask_env_value(key: str, value: str) -> tuple[str, bool]:
+    stripped = value.strip()
+    if (
+        is_sensitive_env_key(key)
+        and stripped
+        and not (stripped.startswith("${") and stripped.endswith("}"))
+    ):
+        return _MASK_VALUE, True
+    return value, False
+
+
+def redact_compose_yaml(content: str) -> tuple[str, int]:
+    """Mask sensitive inline environment values inside Docker Compose YAML."""
+    if not content:
+        return "", 0
+    lines = content.splitlines(keepends=True)
+    out: list[str] = []
+    env_indent: int | None = None
+    masked_count = 0
+
+    for line in lines:
+        ending = ""
+        body = line
+        if body.endswith("\r\n"):
+            body, ending = body[:-2], "\r\n"
+        elif body.endswith("\n"):
+            body, ending = body[:-1], "\n"
+
+        stripped = body.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            out.append(line)
+            continue
+
+        indent = len(body) - len(stripped)
+        if env_indent is not None and indent <= env_indent:
+            env_indent = None
+
+        if env_indent is None:
+            if _ENV_BLOCK_RE.match(stripped):
+                env_indent = indent
+            out.append(line)
+            continue
+
+        if stripped.startswith("-"):
+            m = _ENV_LIST_RE.match(body)
+            if m:
+                prefix, quote_ch, key, raw_val, comment = m.groups()
+                comment = comment or ""
+                inner = raw_val
+                end_q = ""
+                val_wrapped = (
+                    not quote_ch
+                    and len(raw_val) >= 2
+                    and raw_val[0] == raw_val[-1]
+                    and raw_val[0] in ("'", '"')
+                )
+                if quote_ch and raw_val.endswith(quote_ch):
+                    inner = raw_val[:-1]
+                    end_q = quote_ch
+                elif val_wrapped:
+                    inner = raw_val[1:-1]
+                    quote_ch = ""
+                    end_q = ""
+                new_val, masked = mask_env_value(key, inner)
+                if masked:
+                    masked_count += 1
+                    wrapped_val = f"{raw_val[0]}{new_val}{raw_val[-1]}" if val_wrapped else new_val
+                    out.append(f"{prefix}{quote_ch}{key}={wrapped_val}{end_q}{comment}{ending}")
+                    continue
+        else:
+            m = _ENV_MAP_RE.match(body)
+            if m:
+                ws, key_q, key, _, sep, raw_val, comment = m.groups()
+                comment = comment or ""
+                val_q = ""
+                inner = raw_val
+                if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in ("'", '"'):
+                    val_q = raw_val[0]
+                    inner = raw_val[1:-1]
+                new_val, masked = mask_env_value(key, inner)
+                if masked:
+                    masked_count += 1
+                    out.append(f"{ws}{key_q}{key}{key_q}{sep}{val_q}{new_val}{val_q}{comment}{ending}")
+                    continue
+
+        out.append(line)
+
+    return "".join(out), masked_count
+
+
+def _parse_volume_entry(entry: Any) -> ContainerMount | None:
+    if isinstance(entry, dict):
+        dest = str(entry.get("target") or "").strip()
+        if not dest:
+            return None
+        source = str(entry.get("source") or "")
+        default_type = "bind" if source.startswith(("/", ".", "~")) else "volume"
+        mtype = str(entry.get("type") or default_type)
+        rw = not bool(entry.get("read_only", False))
+        mode = "rw" if rw else "ro"
+        return ContainerMount(type=mtype, source=source, destination=dest, mode=mode, rw=rw)
+    if isinstance(entry, str):
+        text = entry.strip()
+        if not text:
+            return None
+        parts = text.split(":")
+        if len(parts) == 1:
+            return ContainerMount(
+                type="volume", source="", destination=parts[0], mode="rw", rw=True
+            )
+        # Handle Windows-style drive letters cleanly only if needed; standard POSIX here.
+        if len(parts) == 2:
+            source, dest = parts
+            mode = "rw"
+        else:
+            source, dest, mode = parts[0], parts[1], ":".join(parts[2:])
+        mtype = "bind" if source.startswith(("/", ".", "~")) else "volume"
+        rw = "ro" not in mode.split(",")
+        return ContainerMount(type=mtype, source=source, destination=dest, mode=mode, rw=rw)
+    return None
+
+
+def _parse_env_block(raw_env: Any) -> list[ContainerEnvVar]:
+    items: list[ContainerEnvVar] = []
+    if isinstance(raw_env, dict):
+        for k, v in raw_env.items():
+            key = str(k)
+            val = "" if v is None else str(v)
+            masked_val, masked = mask_env_value(key, val)
+            items.append(ContainerEnvVar(name=key, value=masked_val, masked=masked))
+    elif isinstance(raw_env, list):
+        for entry in raw_env:
+            if not isinstance(entry, str):
+                continue
+            if "=" in entry:
+                key, val = entry.split("=", 1)
+            else:
+                key, val = entry, ""
+            masked_val, masked = mask_env_value(key, val)
+            items.append(ContainerEnvVar(name=key, value=masked_val, masked=masked))
+    items.sort(key=lambda e: e.name.lower())
+    return items
+
+
+def parse_compose_services(content: str) -> list[StackServiceDefinition]:
+    if not content.strip():
+        return []
+    try:
+        parsed = yaml.safe_load(content)
+    except yaml.YAMLError:
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    services_raw = parsed.get("services")
+    if not isinstance(services_raw, dict):
+        return []
+
+    services: list[StackServiceDefinition] = []
+    for svc_name, svc in services_raw.items():
+        if not isinstance(svc, dict):
+            continue
+        build_raw = svc.get("build")
+        build_str: str | None = None
+        if isinstance(build_raw, str):
+            build_str = build_raw
+        elif isinstance(build_raw, dict) and build_raw.get("context"):
+            build_str = str(build_raw["context"])
+
+        ports: list[str] = []
+        raw_ports = svc.get("ports")
+        if isinstance(raw_ports, list):
+            for p in raw_ports:
+                if isinstance(p, dict):
+                    target = p.get("target")
+                    published = p.get("published")
+                    proto = p.get("protocol") or "tcp"
+                    if target is not None:
+                        if published is not None:
+                            ports.append(f"{published}:{target}/{proto}")
+                        else:
+                            ports.append(f"{target}/{proto}")
+                elif p is not None:
+                    ports.append(str(p))
+
+        volumes: list[ContainerMount] = []
+        raw_vols = svc.get("volumes")
+        if isinstance(raw_vols, list):
+            for entry in raw_vols:
+                mount = _parse_volume_entry(entry)
+                if mount is not None:
+                    volumes.append(mount)
+
+        services.append(
+            StackServiceDefinition(
+                name=str(svc_name),
+                container_name=str(svc["container_name"]) if svc.get("container_name") else None,
+                image=str(svc["image"]) if svc.get("image") else None,
+                build=build_str,
+                restart=str(svc["restart"]) if svc.get("restart") else None,
+                network_mode=str(svc["network_mode"]) if svc.get("network_mode") else None,
+                ports=ports,
+                volumes=volumes,
+                env=_parse_env_block(svc.get("environment")),
+            )
+        )
+    return services
+
+
+def _parse_inspect_ports(raw_ports: Any) -> list[ContainerPort]:
+    if not isinstance(raw_ports, dict):
+        return []
+    seen: set[tuple[int | None, int, str]] = set()
+    ports: list[ContainerPort] = []
+    for key, bindings in raw_ports.items():
+        if "/" in str(key):
+            priv_str, proto = str(key).split("/", 1)
+        else:
+            priv_str, proto = str(key), "tcp"
+        try:
+            priv = int(priv_str)
+        except ValueError:
+            continue
+        if isinstance(bindings, list) and bindings:
+            for b in bindings:
+                if not isinstance(b, dict):
+                    continue
+                hp_raw = b.get("HostPort")
+                pub = int(hp_raw) if hp_raw and str(hp_raw).isdigit() else None
+                dedup = (pub, priv, proto)
+                if dedup not in seen:
+                    seen.add(dedup)
+                    ports.append(ContainerPort(public_port=pub, private_port=priv, type=proto))
+        else:
+            dedup = (None, priv, proto)
+            if dedup not in seen:
+                seen.add(dedup)
+                ports.append(ContainerPort(public_port=None, private_port=priv, type=proto))
+    ports.sort(
+        key=lambda item: (item.public_port is None, item.public_port or 0, item.private_port)
+    )
+    return ports
+
+
+def _normalize_stack_summary(
+    raw: dict[str, Any],
+    containers_by_stack: dict[str, list[PortainerContainer]],
+    fallback_endpoint_id: int,
+    web_url: str | None,
+) -> PortainerStackSummary:
+    stack_id = int(raw["Id"])
+    name = str(raw.get("Name") or f"stack-{stack_id}")
+    endpoint_id = int(raw.get("EndpointId") or fallback_endpoint_id)
+    stack_type = int(raw.get("Type") or 2)
+    status: Literal["active", "inactive"] = "active" if raw.get("Status") == 1 else "inactive"
+    linked = containers_by_stack.get(name, [])
+    running_count = sum(1 for c in linked if c.state == "running")
+    env_list = raw.get("Env")
+    env_count = len(env_list) if isinstance(env_list, list) else 0
+    return PortainerStackSummary(
+        id=stack_id,
+        name=name,
+        endpoint_id=endpoint_id,
+        stack_type=stack_type,
+        status=status,
+        entry_point=str(raw.get("EntryPoint") or "docker-compose.yml"),
+        created_at=_epoch_to_iso(raw.get("CreationDate")),
+        updated_at=_epoch_to_iso(raw.get("UpdateDate")),
+        created_by=str(raw["CreatedBy"]) if raw.get("CreatedBy") else None,
+        updated_by=str(raw["UpdatedBy"]) if raw.get("UpdatedBy") else None,
+        env_count=env_count,
+        container_count=len(linked),
+        running_count=running_count,
+        container_names=sorted(c.name for c in linked),
+        portainer_url=_build_stack_url(web_url, endpoint_id, name, stack_id, stack_type),
+    )
 
 
 class PortainerClient:
@@ -349,4 +689,282 @@ class PortainerClient:
             raise PortainerClientError("Portainer API authentication failed", 502)
         raise PortainerClientError(
             f"Portainer {action} request failed (HTTP {resp.status_code})", 502
+        )
+
+    async def _fetch_containers_raw(
+        self, client: httpx.AsyncClient, endpoint_id: int
+    ) -> list[PortainerContainer]:
+        try:
+            resp = await client.get(
+                f"{self.settings.portainer_url}/api/endpoints/{endpoint_id}/docker/containers/json",
+                params={"all": 1},
+                headers=self._headers(),
+            )
+        except httpx.HTTPError as exc:
+            raise PortainerClientError(
+                f"Unable to reach Portainer at {self.settings.portainer_url}"
+            ) from exc
+
+        if resp.status_code in (401, 403):
+            raise PortainerClientError("Portainer API authentication failed")
+        if resp.status_code >= 400:
+            raise PortainerClientError(
+                f"Portainer containers request failed (HTTP {resp.status_code})"
+            )
+
+        raw_items = resp.json()
+        if not isinstance(raw_items, list):
+            raise PortainerClientError("Unexpected response format from Portainer API")
+        return [
+            _normalize_container(c, endpoint_id=endpoint_id, web_url=self.web_url)
+            for c in raw_items
+            if isinstance(c, dict)
+        ]
+
+    async def list_stacks(
+        self,
+    ) -> tuple[list[PortainerStackSummary], StackSummaryCounts, int, str]:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        async with self._build_client() as client:
+            endpoint_id = await self._resolve_endpoint_id(client)
+            try:
+                stacks_resp = await client.get(
+                    f"{self.settings.portainer_url}/api/stacks",
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+            if stacks_resp.status_code in (401, 403):
+                raise PortainerClientError("Portainer API authentication failed")
+            if stacks_resp.status_code >= 400:
+                raise PortainerClientError(
+                    f"Portainer stacks request failed (HTTP {stacks_resp.status_code})"
+                )
+
+            raw_stacks = stacks_resp.json()
+            if not isinstance(raw_stacks, list):
+                raise PortainerClientError("Unexpected response format from Portainer stacks API")
+
+            containers = await self._fetch_containers_raw(client, endpoint_id)
+
+        by_stack: dict[str, list[PortainerContainer]] = {}
+        for ctr in containers:
+            if ctr.stack:
+                by_stack.setdefault(ctr.stack, []).append(ctr)
+
+        matching_raw = [
+            s
+            for s in raw_stacks
+            if isinstance(s, dict) and int(s.get("EndpointId", endpoint_id)) == endpoint_id
+        ]
+        selected_raw = matching_raw or [s for s in raw_stacks if isinstance(s, dict)]
+
+        stacks = [
+            _normalize_stack_summary(s, by_stack, endpoint_id, self.web_url) for s in selected_raw
+        ]
+        stacks.sort(key=lambda s: (s.status != "active", s.name.lower()))
+        active = sum(1 for s in stacks if s.status == "active")
+        counts = StackSummaryCounts(total=len(stacks), active=active, inactive=len(stacks) - active)
+        return stacks, counts, endpoint_id, datetime.now(timezone.utc).isoformat()
+
+    async def get_stack_detail(self, stack_id: int) -> PortainerStackDetailResponse:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        async with self._build_client() as client:
+            endpoint_id = await self._resolve_endpoint_id(client)
+            try:
+                stack_resp = await client.get(
+                    f"{self.settings.portainer_url}/api/stacks/{stack_id}",
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+            if stack_resp.status_code == 404:
+                raise PortainerClientError(f"Stack '{stack_id}' not found", 404)
+            if stack_resp.status_code in (401, 403):
+                raise PortainerClientError("Portainer API authentication failed", 502)
+            if stack_resp.status_code >= 400:
+                raise PortainerClientError(
+                    f"Portainer stack request failed (HTTP {stack_resp.status_code})", 502
+                )
+            stack_raw = stack_resp.json()
+            if not isinstance(stack_raw, dict):
+                raise PortainerClientError("Unexpected response format from Portainer stack API")
+
+            compose_raw = ""
+            try:
+                file_resp = await client.get(
+                    f"{self.settings.portainer_url}/api/stacks/{stack_id}/file",
+                    headers=self._headers(),
+                )
+                if file_resp.status_code == 200:
+                    file_json = file_resp.json()
+                    if isinstance(file_json, dict):
+                        compose_raw = str(file_json.get("StackFileContent") or "")
+            except httpx.HTTPError:
+                compose_raw = ""
+
+            containers = await self._fetch_containers_raw(client, endpoint_id)
+
+        by_stack: dict[str, list[PortainerContainer]] = {}
+        for ctr in containers:
+            if ctr.stack:
+                by_stack.setdefault(ctr.stack, []).append(ctr)
+
+        stack_summary = _normalize_stack_summary(stack_raw, by_stack, endpoint_id, self.web_url)
+        linked = sorted(
+            by_stack.get(stack_summary.name, []),
+            key=lambda c: (not c.needs_attention, c.state != "running", c.name.lower()),
+        )
+
+        redacted_yaml, yaml_masked = redact_compose_yaml(compose_raw)
+        services = parse_compose_services(compose_raw)
+
+        stack_env: list[ContainerEnvVar] = []
+        raw_env = stack_raw.get("Env")
+        if isinstance(raw_env, list):
+            for entry in raw_env:
+                if not isinstance(entry, dict) or not entry.get("name"):
+                    continue
+                key = str(entry["name"])
+                val = "" if entry.get("value") is None else str(entry["value"])
+                masked_val, masked = mask_env_value(key, val)
+                stack_env.append(ContainerEnvVar(name=key, value=masked_val, masked=masked))
+            stack_env.sort(key=lambda e: e.name.lower())
+
+        total_masked = yaml_masked + sum(1 for e in stack_env if e.masked)
+        return PortainerStackDetailResponse(
+            stack=stack_summary,
+            compose_content=redacted_yaml,
+            masked_secret_count=total_masked,
+            services=services,
+            env=stack_env,
+            containers=linked,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    async def inspect_container(self, container_id: str) -> PortainerContainerInspectResponse:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        if not _CONTAINER_ID_RE.match(container_id):
+            raise PortainerClientError("Invalid container identifier", 400)
+
+        async with self._build_client() as client:
+            endpoint_id = await self._resolve_endpoint_id(client)
+            try:
+                resp = await client.get(
+                    f"{self.settings.portainer_url}/api/endpoints/{endpoint_id}"
+                    f"/docker/containers/{container_id}/json",
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+        if resp.status_code == 404:
+            raise PortainerClientError(f"Container '{container_id}' not found", 404)
+        if resp.status_code in (401, 403):
+            raise PortainerClientError("Portainer API authentication failed", 502)
+        if resp.status_code >= 400:
+            raise PortainerClientError(
+                f"Portainer container inspect failed (HTTP {resp.status_code})", 502
+            )
+
+        raw = resp.json()
+        if not isinstance(raw, dict):
+            raise PortainerClientError("Unexpected response format from Portainer inspect API")
+
+        full_id = str(raw.get("Id") or container_id)
+        name = str(raw.get("Name") or full_id[:12]).lstrip("/")
+        state_obj = raw.get("State") if isinstance(raw.get("State"), dict) else {}
+        state_str = str(state_obj.get("Status") or "unknown").lower()
+        health_obj = state_obj.get("Health") if isinstance(state_obj.get("Health"), dict) else {}
+        health_status = str(health_obj.get("Status") or "")
+        status_str = f"{state_str} ({health_status})" if health_status else state_str
+
+        config = raw.get("Config") if isinstance(raw.get("Config"), dict) else {}
+        host_cfg = raw.get("HostConfig") if isinstance(raw.get("HostConfig"), dict) else {}
+        net_settings = (
+            raw.get("NetworkSettings") if isinstance(raw.get("NetworkSettings"), dict) else {}
+        )
+        labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+
+        restart_obj = (
+            host_cfg.get("RestartPolicy") if isinstance(host_cfg.get("RestartPolicy"), dict) else {}
+        )
+        restart_policy = str(restart_obj["Name"]) if restart_obj.get("Name") else None
+
+        networks_dict = (
+            net_settings.get("Networks") if isinstance(net_settings.get("Networks"), dict) else {}
+        )
+        mounts: list[ContainerMount] = []
+        raw_mounts = raw.get("Mounts")
+        if isinstance(raw_mounts, list):
+            for m in raw_mounts:
+                if not isinstance(m, dict) or not m.get("Destination"):
+                    continue
+                mounts.append(
+                    ContainerMount(
+                        type=str(m.get("Type") or "bind"),
+                        source=str(m.get("Source") or m.get("Name") or ""),
+                        destination=str(m["Destination"]),
+                        mode=str(m.get("Mode") or ("rw" if m.get("RW", True) else "ro")),
+                        rw=bool(m.get("RW", True)),
+                    )
+                )
+        mounts.sort(key=lambda m: m.destination)
+
+        cmd_raw = config.get("Cmd")
+        if isinstance(cmd_raw, list):
+            cmd = [str(x) for x in cmd_raw]
+        else:
+            cmd = [str(cmd_raw)] if cmd_raw else []
+        ep_raw = config.get("Entrypoint")
+        if isinstance(ep_raw, list):
+            ep = [str(x) for x in ep_raw]
+        else:
+            ep = [str(ep_raw)] if ep_raw else []
+
+        portainer_url = (
+            f"{self.web_url.rstrip('/')}/#!/{endpoint_id}/docker/containers/{full_id}"
+            if self.web_url and full_id
+            else None
+        )
+
+        return PortainerContainerInspectResponse(
+            id=full_id,
+            short_id=full_id[:12],
+            name=name,
+            image=str(config.get("Image") or raw.get("Image") or ""),
+            state=state_str,
+            status=status_str,
+            stack=str(labels["com.docker.compose.project"])
+            if labels.get("com.docker.compose.project")
+            else None,
+            restart_policy=restart_policy,
+            network_mode=str(host_cfg["NetworkMode"]) if host_cfg.get("NetworkMode") else None,
+            networks=sorted(str(k) for k in networks_dict.keys()),
+            command=cmd,
+            entrypoint=ep,
+            compose_working_dir=str(labels["com.docker.compose.project.working_dir"])
+            if labels.get("com.docker.compose.project.working_dir")
+            else None,
+            compose_config_files=str(labels["com.docker.compose.project.config_files"])
+            if labels.get("com.docker.compose.project.config_files")
+            else None,
+            mounts=mounts,
+            ports=_parse_inspect_ports(net_settings.get("Ports")),
+            env=_parse_env_block(config.get("Env")),
+            portainer_url=portainer_url,
         )
