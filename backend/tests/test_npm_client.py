@@ -1,9 +1,11 @@
+import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
 
 from app.config import Settings
+from app.models import ProxyHostWriteRequest
 from app.services.npm_client import NpmClient, NpmClientError, normalize_proxy_host
 
 
@@ -139,3 +141,169 @@ async def test_npm_client_sanitizes_auth_errors() -> None:
         await client.list_proxy_hosts()
     assert "super-secret" not in str(exc_info.value)
     assert "authentication failed" in str(exc_info.value).lower()
+
+
+async def test_npm_client_write_actions_and_schema_preservation() -> None:
+    expected_keys = {
+        "domain_names",
+        "forward_scheme",
+        "forward_host",
+        "forward_port",
+        "access_list_id",
+        "certificate_id",
+        "ssl_forced",
+        "caching_enabled",
+        "block_exploits",
+        "allow_websocket_upgrade",
+        "http2_support",
+        "hsts_enabled",
+        "hsts_subdomains",
+        "advanced_config",
+        "locations",
+        "meta",
+    }
+    captured: dict[str, dict] = {}
+    calls: list[tuple[str, str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/api/tokens":
+            return httpx.Response(200, json={"token": "jwt-write"})
+        if request.method == "GET" and request.url.path == "/api/nginx/certificates":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 7,
+                        "nice_name": "local.example.com, *.local.example.com",
+                        "domain_names": ["local.example.com", "*.local.example.com"],
+                        "expires_on": _future_iso(60),
+                        "provider": "letsencrypt",
+                    }
+                ],
+            )
+        if request.method == "GET" and request.url.path == "/api/nginx/access-lists":
+            return httpx.Response(200, json=[{"id": 3, "name": "local"}])
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts":
+            body = json.loads(request.content.decode())
+            assert set(body.keys()) == expected_keys
+            assert isinstance(body["ssl_forced"], bool)
+            captured["post"] = body
+            return httpx.Response(201, json={"id": 42, **body, "enabled": 1})
+        if request.method == "GET" and request.url.path == "/api/nginx/proxy-hosts/42":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 42,
+                    "domain_names": ["dash.local.example.com"],
+                    "forward_scheme": "http",
+                    "forward_host": "10.0.0.5",
+                    "forward_port": 7576,
+                    "access_list_id": 3,
+                    "certificate_id": 7,
+                    "ssl_forced": 1,
+                    "http2_support": 1,
+                    "block_exploits": 1,
+                    "allow_websocket_upgrade": 1,
+                    "enabled": 1,
+                    "advanced_config": "proxy_read_timeout 300;",
+                    "locations": [{"path": "/ws", "forward_host": "10.0.0.5"}],
+                    "meta": {
+                        "letsencrypt_agree": True,
+                        "dns_challenge": True,
+                        "nginx_online": True,
+                    },
+                },
+            )
+        if request.method == "PUT" and request.url.path == "/api/nginx/proxy-hosts/42":
+            body = json.loads(request.content.decode())
+            assert set(body.keys()) == expected_keys
+            assert body["advanced_config"] == "proxy_read_timeout 300;"
+            assert body["locations"] == [{"path": "/ws", "forward_host": "10.0.0.5"}]
+            assert body["meta"] == {"letsencrypt_agree": True, "dns_challenge": True}
+            captured["put"] = body
+            return httpx.Response(200, json={"id": 42, **body, "enabled": 1})
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts/42/disable":
+            return httpx.Response(200, json=True)
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts/42/enable":
+            return httpx.Response(200, json=True)
+        if request.method == "DELETE" and request.url.path == "/api/nginx/proxy-hosts/42":
+            return httpx.Response(200, json=True)
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts/bad":
+            return httpx.Response(400, json={"error": {"message": "Duplicate domain"}})
+        return httpx.Response(404)
+
+    settings = Settings(
+        npm_base_url="https://npm.example.local",
+        npm_identity="admin@example.local",
+        npm_secret="secret",
+    )
+    client = NpmClient(settings, transport=httpx.MockTransport(handler))
+
+    certs, acls = await client.get_options()
+    assert certs[0].id == 7
+    assert acls[0].name == "local"
+
+    created = await client.create_proxy_host(
+        ProxyHostWriteRequest(
+            domain_names=["Dash.local.example.com"],
+            forward_scheme="http",
+            forward_host="10.0.0.5",
+            forward_port=7576,
+            certificate_id=7,
+            access_list_id=3,
+            ssl_forced=True,
+            http2_support=True,
+        )
+    )
+    assert created.id == 42
+    assert captured["post"]["domain_names"] == ["dash.local.example.com"]
+
+    updated = await client.update_proxy_host(
+        42,
+        ProxyHostWriteRequest(
+            domain_names=["dash.local.example.com"],
+            forward_scheme="http",
+            forward_host="10.0.0.6",
+            forward_port=8080,
+            certificate_id=7,
+            access_list_id=3,
+            ssl_forced=True,
+            http2_support=True,
+            advanced_config=None,
+        ),
+    )
+    assert updated.id == 42
+    assert captured["put"]["forward_host"] == "10.0.0.6"
+
+    assert await client.set_proxy_host_enabled(42, False) is False
+    assert await client.set_proxy_host_enabled(42, True) is True
+    await client.delete_proxy_host(42)
+    assert ("DELETE", "/api/nginx/proxy-hosts/42") in calls
+
+
+async def test_npm_client_surfaces_400_validation_error() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tokens":
+            return httpx.Response(200, json={"token": "jwt"})
+        return httpx.Response(
+            400, json={"error": {"message": "Domain dash.local is already in use"}}
+        )
+
+    settings = Settings(
+        npm_base_url="https://npm.example.local",
+        npm_identity="admin@example.local",
+        npm_secret="hidden-pw",
+    )
+    client = NpmClient(settings, transport=httpx.MockTransport(handler))
+    with pytest.raises(NpmClientError) as exc_info:
+        await client.create_proxy_host(
+            ProxyHostWriteRequest(
+                domain_names=["dash.local"],
+                forward_host="10.0.0.5",
+                forward_port=7576,
+            )
+        )
+    assert exc_info.value.status_code == 400
+    assert "already in use" in str(exc_info.value)
+    assert "hidden-pw" not in str(exc_info.value)

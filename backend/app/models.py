@@ -31,6 +31,14 @@ class ProxyHost(BaseModel):
     enabled: bool
     ssl_enabled: bool
     ssl_forced: bool
+    certificate_id: int = 0
+    access_list_id: int = 0
+    http2_support: bool = False
+    hsts_enabled: bool = False
+    hsts_subdomains: bool = False
+    block_exploits: bool = False
+    caching_enabled: bool = False
+    advanced_config: str = ""
     cert_name: str | None = None
     cert_expires_on: str | None = None
     cert_days_remaining: int | None = None
@@ -42,6 +50,55 @@ class ProxyHost(BaseModel):
     display_name: str | None = None
     category: str | None = None
     notes: str | None = None
+
+
+class NpmCertificateOption(BaseModel):
+    id: int
+    nice_name: str
+    domain_names: list[str] = Field(default_factory=list)
+    expires_on: str | None = None
+    days_remaining: int | None = None
+    provider: str | None = None
+
+
+class NpmAccessListOption(BaseModel):
+    id: int
+    name: str
+
+
+class ProxyOptionsResponse(BaseModel):
+    certificates: list[NpmCertificateOption] = Field(default_factory=list)
+    access_lists: list[NpmAccessListOption] = Field(default_factory=list)
+    configured: bool
+    error: str | None = None
+
+
+class ProxyHostWriteRequest(BaseModel):
+    domain_names: list[str] = Field(..., min_length=1)
+    forward_scheme: Literal["http", "https"] = "http"
+    forward_host: str = Field(..., min_length=1, max_length=255)
+    forward_port: int = Field(..., ge=1, le=65535)
+    certificate_id: int = Field(default=0, ge=0)
+    access_list_id: int = Field(default=0, ge=0)
+    ssl_forced: bool = False
+    http2_support: bool = False
+    hsts_enabled: bool = False
+    hsts_subdomains: bool = False
+    block_exploits: bool = True
+    caching_enabled: bool = False
+    allow_websocket_upgrade: bool = True
+    advanced_config: str | None = None
+
+
+class ProxyToggleResponse(BaseModel):
+    id: int
+    enabled: bool
+    status: str = "ok"
+
+
+class ProxyDeleteResponse(BaseModel):
+    id: int
+    deleted: bool = True
 
 
 class ProxyListResponse(BaseModel):

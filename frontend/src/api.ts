@@ -9,8 +9,11 @@ import type {
   ProxmoxGuestDetailResponse,
   ProxmoxNodeDetailResponse,
   ProxmoxOverviewResponse,
+  ProxyHost,
+  ProxyHostWritePayload,
   ProxyListResponse,
   ProxyMetadataUpdate,
+  ProxyOptionsResponse,
 } from "./types";
 
 async function parseError(response: Response): Promise<string> {
@@ -46,6 +49,46 @@ export async function updateProxyMetadata(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  if (!res.ok) throw new Error(await parseError(res));
+}
+
+export async function fetchProxyOptions(): Promise<ProxyOptionsResponse> {
+  const res = await fetch("/api/proxies/options");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function createProxyHost(payload: ProxyHostWritePayload): Promise<ProxyHost> {
+  const res = await fetch("/api/proxies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function updateProxyHost(
+  proxyId: number,
+  payload: ProxyHostWritePayload,
+): Promise<ProxyHost> {
+  const res = await fetch(`/api/proxies/${proxyId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function toggleProxyHost(proxyId: number, enabled: boolean): Promise<void> {
+  const action = enabled ? "enable" : "disable";
+  const res = await fetch(`/api/proxies/${proxyId}/${action}`, { method: "POST" });
+  if (!res.ok) throw new Error(await parseError(res));
+}
+
+export async function deleteProxyHost(proxyId: number): Promise<void> {
+  const res = await fetch(`/api/proxies/${proxyId}`, { method: "DELETE" });
   if (!res.ok) throw new Error(await parseError(res));
 }
 

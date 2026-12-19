@@ -60,6 +60,56 @@ class MockState:
 
 
 def make_npm_handler(state: MockState):
+    allowed_keys = {
+        "domain_names",
+        "forward_scheme",
+        "forward_host",
+        "forward_port",
+        "access_list_id",
+        "certificate_id",
+        "ssl_forced",
+        "caching_enabled",
+        "block_exploits",
+        "allow_websocket_upgrade",
+        "http2_support",
+        "hsts_enabled",
+        "hsts_subdomains",
+        "advanced_config",
+        "locations",
+        "meta",
+    }
+    hosts: dict[int, dict[str, Any]] = {
+        1: {
+            "id": 1,
+            "domain_names": ["app.example.local"],
+            "forward_scheme": "http",
+            "forward_host": "10.0.0.10",
+            "forward_port": 8080,
+            "enabled": 1,
+            "certificate_id": 1,
+            "access_list_id": 0,
+            "ssl_forced": 1,
+            "http2_support": 1,
+            "block_exploits": 1,
+            "allow_websocket_upgrade": 1,
+            "caching_enabled": 0,
+            "hsts_enabled": 0,
+            "hsts_subdomains": 0,
+            "advanced_config": "proxy_read_timeout 120;",
+            "locations": [],
+            "certificate": {
+                "nice_name": "Wildcard",
+                "expires_on": (
+                    (datetime.now(timezone.utc) + timedelta(days=45))
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                ),
+            },
+            "meta": {"nginx_online": True, "letsencrypt_agree": True, "dns_challenge": True},
+        }
+    }
+    next_id = [2]
+
     class NpmHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -71,6 +121,11 @@ def make_npm_handler(state: MockState):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b"{}"
+            return json.loads(raw.decode("utf-8"))
 
         def do_POST(self) -> None:
             if self.path == "/api/tokens":
@@ -84,39 +139,78 @@ def make_npm_handler(state: MockState):
                     200, {"token": f"mock-jwt-{state.npm_token_calls}", "expires": expires}
                 )
                 return
+            if self.path == "/api/nginx/proxy-hosts":
+                body = self._read_json()
+                assert set(body.keys()) == allowed_keys, f"Unexpected keys: {set(body.keys())}"
+                hid = next_id[0]
+                next_id[0] += 1
+                hosts[hid] = {"id": hid, **body, "enabled": 1}
+                self._send_json(201, hosts[hid])
+                return
+            if self.path.startswith("/api/nginx/proxy-hosts/") and self.path.endswith("/disable"):
+                hid = int(self.path.split("/")[4])
+                if hid in hosts:
+                    hosts[hid]["enabled"] = 0
+                    self._send_json(200, True)
+                    return
+            if self.path.startswith("/api/nginx/proxy-hosts/") and self.path.endswith("/enable"):
+                hid = int(self.path.split("/")[4])
+                if hid in hosts:
+                    hosts[hid]["enabled"] = 1
+                    self._send_json(200, True)
+                    return
+            self._send_json(404, {"error": "not found"})
+
+        def do_PUT(self) -> None:
+            if self.path.startswith("/api/nginx/proxy-hosts/"):
+                hid = int(self.path.split("/")[4].split("?")[0])
+                body = self._read_json()
+                assert set(body.keys()) == allowed_keys, f"Unexpected keys: {set(body.keys())}"
+                if hid in hosts:
+                    hosts[hid] = {**hosts[hid], **body}
+                    self._send_json(200, hosts[hid])
+                    return
+            self._send_json(404, {"error": "not found"})
+
+        def do_DELETE(self) -> None:
+            if self.path.startswith("/api/nginx/proxy-hosts/"):
+                hid = int(self.path.split("/")[4].split("?")[0])
+                if hosts.pop(hid, None) is not None:
+                    self._send_json(200, True)
+                    return
             self._send_json(404, {"error": "not found"})
 
         def do_GET(self) -> None:
+            if self.path.startswith("/api/nginx/certificates"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "id": 1,
+                            "nice_name": "Wildcard",
+                            "domain_names": ["example.local", "*.example.local"],
+                            "provider": "letsencrypt",
+                        }
+                    ],
+                )
+                return
+            if self.path.startswith("/api/nginx/access-lists"):
+                self._send_json(200, [{"id": 3, "name": "local"}])
+                return
+            if self.path.startswith("/api/nginx/proxy-hosts/"):
+                hid = int(self.path.split("/")[4].split("?")[0])
+                if hid in hosts:
+                    self._send_json(200, hosts[hid])
+                    return
+                self._send_json(404, {"error": "not found"})
+                return
             if self.path.startswith("/api/nginx/proxy-hosts"):
                 state.npm_host_calls += 1
                 if state.npm_host_calls == 2 and not state.expired_once:
                     state.expired_once = True
                     self._send_json(401, {"error": "token expired"})
                     return
-                self._send_json(
-                    200,
-                    [
-                        {
-                            "id": 1,
-                            "domain_names": ["app.example.local"],
-                            "forward_scheme": "http",
-                            "forward_host": "10.0.0.10",
-                            "forward_port": 8080,
-                            "enabled": 1,
-                            "certificate_id": 1,
-                            "ssl_forced": 1,
-                            "certificate": {
-                                "nice_name": "Wildcard",
-                                "expires_on": (
-                                    (datetime.now(timezone.utc) + timedelta(days=45))
-                                    .isoformat()
-                                    .replace("+00:00", "Z")
-                                ),
-                            },
-                            "meta": {"nginx_online": True},
-                        }
-                    ],
-                )
+                self._send_json(200, list(hosts.values()))
                 return
             self._send_json(404, {"error": "not found"})
 
@@ -596,6 +690,54 @@ def run_assertions(base_url: str, state: MockState) -> None:
     _, after = http_json(f"{base_url}/api/proxies")
     assert after["items"][0]["pinned"] is True
     assert after["items"][0]["display_name"] == "Main App"
+
+    # NPM options + Create / Edit (preserving advanced_config) / Toggle / Delete
+    code, opts = http_json(f"{base_url}/api/proxies/options")
+    assert code == 200
+    assert opts["certificates"][0]["id"] == 1
+    assert opts["access_lists"][0]["name"] == "local"
+
+    code, new_proxy = http_json(
+        f"{base_url}/api/proxies",
+        method="POST",
+        payload={
+            "domain_names": ["new.example.local"],
+            "forward_scheme": "http",
+            "forward_host": "10.0.0.50",
+            "forward_port": 9000,
+            "certificate_id": 1,
+            "access_list_id": 3,
+            "ssl_forced": True,
+            "http2_support": True,
+        },
+    )
+    assert code == 201
+    new_pid = new_proxy["id"]
+
+    code, edited_host = http_json(
+        f"{base_url}/api/proxies/1",
+        method="PUT",
+        payload={
+            "domain_names": ["app.example.local"],
+            "forward_scheme": "http",
+            "forward_host": "10.0.0.10",
+            "forward_port": 8081,
+            "certificate_id": 1,
+            "access_list_id": 0,
+            "ssl_forced": True,
+            "http2_support": True,
+            "advanced_config": None,
+        },
+    )
+    assert code == 200
+    assert edited_host["advanced_config"] == "proxy_read_timeout 120;"
+
+    code, dis = http_json(f"{base_url}/api/proxies/{new_pid}/disable", method="POST")
+    assert code == 200 and dis["enabled"] is False
+    code, ena = http_json(f"{base_url}/api/proxies/{new_pid}/enable", method="POST")
+    assert code == 200 and ena["enabled"] is True
+    code, deleted = http_json(f"{base_url}/api/proxies/{new_pid}", method="DELETE")
+    assert code == 200 and deleted["deleted"] is True
 
     code, issues = http_json(f"{base_url}/api/issues?state=open")
     assert code == 200

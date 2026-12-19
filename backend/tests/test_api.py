@@ -52,6 +52,70 @@ def _build_test_client(tmp_path: Path, configured: bool = True) -> TestClient:
     async def npm_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/tokens":
             return httpx.Response(200, json={"token": "tok"})
+        if request.method == "GET" and request.url.path == "/api/nginx/certificates":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 7,
+                        "nice_name": "*.local.example.com",
+                        "domain_names": ["*.local.example.com"],
+                    }
+                ],
+            )
+        if request.method == "GET" and request.url.path == "/api/nginx/access-lists":
+            return httpx.Response(200, json=[{"id": 3, "name": "local"}])
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts":
+            return httpx.Response(
+                201,
+                json={
+                    "id": 2,
+                    "domain_names": ["new.local.example.com"],
+                    "forward_scheme": "http",
+                    "forward_host": "10.0.0.2",
+                    "forward_port": 8080,
+                    "enabled": 1,
+                    "certificate_id": 7,
+                    "ssl_forced": 1,
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/nginx/proxy-hosts/2":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 2,
+                    "domain_names": ["zeta.example.local"],
+                    "forward_scheme": "http",
+                    "forward_host": "10.0.0.2",
+                    "forward_port": 8080,
+                    "enabled": 1,
+                    "certificate_id": 7,
+                    "ssl_forced": 1,
+                    "advanced_config": "proxy_buffering off;",
+                    "locations": [],
+                    "meta": {},
+                },
+            )
+        if request.method == "PUT" and request.url.path == "/api/nginx/proxy-hosts/2":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 2,
+                    "domain_names": ["zeta.example.local"],
+                    "forward_scheme": "http",
+                    "forward_host": "10.0.0.9",
+                    "forward_port": 8080,
+                    "enabled": 1,
+                    "certificate_id": 7,
+                    "ssl_forced": 1,
+                },
+            )
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts/2/disable":
+            return httpx.Response(200, json=True)
+        if request.method == "POST" and request.url.path == "/api/nginx/proxy-hosts/2/enable":
+            return httpx.Response(200, json=True)
+        if request.method == "DELETE" and request.url.path == "/api/nginx/proxy-hosts/2":
+            return httpx.Response(200, json=True)
         if request.url.path == "/api/nginx/proxy-hosts":
             return httpx.Response(
                 200,
@@ -345,6 +409,48 @@ def test_health_and_proxy_metadata_persistence(tmp_path: Path) -> None:
     updated = client.get("/api/proxies").json()["items"][0]
     assert updated["display_name"] == "Zeta Portal"
     assert updated["notes"] == "Runs on NAS"
+
+    # NPM options + write endpoints
+    opts = client.get("/api/proxies/options")
+    assert opts.status_code == 200
+    assert opts.json()["certificates"][0]["id"] == 7
+    assert opts.json()["access_lists"][0]["name"] == "local"
+
+    created = client.post(
+        "/api/proxies",
+        json={
+            "domain_names": ["new.local.example.com"],
+            "forward_scheme": "http",
+            "forward_host": "10.0.0.2",
+            "forward_port": 8080,
+            "certificate_id": 7,
+            "ssl_forced": True,
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["id"] == 2
+
+    edited = client.put(
+        "/api/proxies/2",
+        json={
+            "domain_names": ["zeta.example.local"],
+            "forward_scheme": "http",
+            "forward_host": "10.0.0.9",
+            "forward_port": 8080,
+            "certificate_id": 7,
+            "ssl_forced": True,
+        },
+    )
+    assert edited.status_code == 200
+
+    assert client.post("/api/proxies/2/disable").json()["enabled"] is False
+    assert client.post("/api/proxies/2/enable").json()["enabled"] is True
+
+    deleted = client.delete("/api/proxies/2")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    # Local metadata for deleted host is also cleaned up
+    assert client.app.state.metadata_store.get_metadata(2) is None
 
 
 def test_proxmox_and_portainer_endpoints(tmp_path: Path) -> None:

@@ -128,6 +128,11 @@ class MetadataStore:
             updated_at=updated_at,
         )
 
+    def delete_metadata(self, proxy_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM proxy_metadata WHERE proxy_id = ?", (proxy_id,))
+            conn.commit()
+
 
 def _clean_optional(value: str | None) -> str | None:
     if value is None:

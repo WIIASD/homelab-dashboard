@@ -466,7 +466,9 @@ export function App() {
               searchQuery={searchQuery}
               cached={proxiesCached}
               fetchedAt={proxiesFetchedAt}
+              npmBaseUrl={health?.npm.base_url}
               onUpdateMeta={handleUpdateProxyMeta}
+              onReloadProxies={() => loadProxies(true)}
             />
           </>
         )}

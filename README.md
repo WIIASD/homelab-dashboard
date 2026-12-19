@@ -6,11 +6,12 @@ A clean, fast home server dashboard built with **FastAPI** and **React + TypeScr
 
 Four focused tabs synced with the URL hash:
 
-- **Proxies (`#/`) — Searchable Nginx Proxy Manager Directory (read-only)**
+- **Proxies (`#/`) — Nginx Proxy Manager Directory & Management**
   - Live sync from NPM's REST API with automatic JWT login, token refresh on expiry/401, and configurable server-side caching.
+  - Full write support: **Create** proxy hosts (with wildcard SSL certificate auto-selection), **Edit** hosts (preserving custom `advanced_config` and `locations`), **Enable/Disable**, and **Delete** with inline confirmation and NPM self-protection warning.
   - Instant keyboard search (`/` or `⌘K` / `Ctrl+K`) matching domains, forward IP/host, port, custom names, categories, and notes.
   - Cards and compact table views, status filters (`All`, `Pinned`, `HTTPS`, `Disabled`), dynamic category pills, SSL expiry warnings, one-click target copy, and pinned quick-launch bar.
-  - Local SQLite persistence for pins, friendly display names, categories, and notes.
+  - Local SQLite persistence for pins, friendly display names, categories, and notes (automatically cleaned up on delete).
 - **Action Items (`#/actions`) — Read-Only GitHub Issues Viewer**
   - Dedicated GitHub-Issues-style page backed by a private GitHub repository (reachable even when your server is down).
   - Filters out pull requests automatically; supports Open/Closed tabs, label filtering, and keyword search.

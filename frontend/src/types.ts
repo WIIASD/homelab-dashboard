@@ -24,6 +24,14 @@ export interface ProxyHost {
   enabled: boolean;
   ssl_enabled: boolean;
   ssl_forced: boolean;
+  certificate_id?: number;
+  access_list_id?: number;
+  http2_support?: boolean;
+  hsts_enabled?: boolean;
+  hsts_subdomains?: boolean;
+  block_exploits?: boolean;
+  caching_enabled?: boolean;
+  advanced_config?: string;
   cert_name: string | null;
   cert_expires_on: string | null;
   cert_days_remaining: number | null;
@@ -35,6 +43,44 @@ export interface ProxyHost {
   display_name: string | null;
   category: string | null;
   notes: string | null;
+}
+
+export interface NpmCertificateOption {
+  id: number;
+  nice_name: string;
+  domain_names: string[];
+  expires_on: string | null;
+  days_remaining: number | null;
+  provider: string | null;
+}
+
+export interface NpmAccessListOption {
+  id: number;
+  name: string;
+}
+
+export interface ProxyOptionsResponse {
+  certificates: NpmCertificateOption[];
+  access_lists: NpmAccessListOption[];
+  configured: boolean;
+  error: string | null;
+}
+
+export interface ProxyHostWritePayload {
+  domain_names: string[];
+  forward_scheme: "http" | "https";
+  forward_host: string;
+  forward_port: number;
+  certificate_id: number;
+  access_list_id: number;
+  ssl_forced: boolean;
+  http2_support: boolean;
+  hsts_enabled: boolean;
+  hsts_subdomains: boolean;
+  block_exploits: boolean;
+  caching_enabled: boolean;
+  allow_websocket_upgrade: boolean;
+  advanced_config?: string | null;
 }
 
 export interface ProxyListResponse {
