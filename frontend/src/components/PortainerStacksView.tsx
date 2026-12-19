@@ -9,10 +9,12 @@ import {
   FolderOpen,
   Layers,
   Lock,
+  RotateCw,
   Search,
   Terminal,
+  X,
 } from "lucide-react";
-import { fetchPortainerStackDetail } from "../api";
+import { fetchPortainerStackDetail, redeployPortainerStack } from "../api";
 import type {
   PortainerStackDetailResponse,
   PortainerStackSummary,
@@ -31,6 +33,7 @@ interface PortainerStacksViewProps {
   selectedStackId: number | null;
   onSelectStack: (stackId: number | null) => void;
   onInspectContainer: (containerId: string) => void;
+  onStackRedeployed?: () => void;
 }
 
 function formatDate(iso: string | null): string {
@@ -48,6 +51,7 @@ export function PortainerStacksView({
   selectedStackId,
   onSelectStack,
   onInspectContainer,
+  onStackRedeployed,
 }: PortainerStacksViewProps) {
   const [filter, setFilter] = useState<StackFilter>("all");
   const [search, setSearch] = useState("");
@@ -55,8 +59,28 @@ export function PortainerStacksView({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [copiedCompose, setCopiedCompose] = useState(false);
+  const [redeployConfirm, setRedeployConfirm] = useState(false);
+  const [redeployBusy, setRedeployBusy] = useState(false);
+  const [redeployNotice, setRedeployNotice] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const loadStackDetail = (stackId: number) => {
+    setDetailLoading(true);
+    setDetailError(null);
+    fetchPortainerStackDetail(stackId)
+      .then((data) => setDetail(data))
+      .catch((err) => {
+        setDetail(null);
+        setDetailError(err instanceof Error ? err.message : "Failed to load stack details");
+      })
+      .finally(() => setDetailLoading(false));
+  };
 
   useEffect(() => {
+    setRedeployConfirm(false);
+    setRedeployNotice(null);
     if (selectedStackId === null) {
       setDetail(null);
       setDetailError(null);
@@ -83,6 +107,25 @@ export function PortainerStacksView({
     };
   }, [selectedStackId]);
 
+  const handleRedeploy = async (stackId: number, pullImage: boolean) => {
+    setRedeployConfirm(false);
+    setRedeployBusy(true);
+    setRedeployNotice(null);
+    try {
+      const res = await redeployPortainerStack(stackId, pullImage);
+      setRedeployNotice({ tone: "ok", text: res.message });
+      loadStackDetail(stackId);
+      onStackRedeployed?.();
+    } catch (err) {
+      setRedeployNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to redeploy stack",
+      });
+    } finally {
+      setRedeployBusy(false);
+    }
+  };
+
   const filteredStacks = useMemo(() => {
     const q = search.trim().toLowerCase();
     return stacks.filter((stack) => {
@@ -108,6 +151,13 @@ export function PortainerStacksView({
 
   if (selectedStackId !== null) {
     const stack = detail?.stack;
+    const hasLocalOnlyImage =
+      stack?.name === "homelab-dashboard" ||
+      Boolean(
+        detail?.services.some(
+          (svc) => Boolean(svc.build) || Boolean(svc.image && svc.image.startsWith("local/")),
+        ),
+      );
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -120,18 +170,81 @@ export function PortainerStacksView({
             Back to Stacks
           </button>
 
-          {stack?.portainer_url && (
-            <a
-              href={stack.portainer_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
-            >
-              Open Stack in Portainer
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {stack && !redeployConfirm && (
+              <button
+                type="button"
+                onClick={() => setRedeployConfirm(true)}
+                disabled={redeployBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-100 transition hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                <RotateCw className={`h-3.5 w-3.5 ${redeployBusy ? "animate-spin" : ""}`} />
+                {redeployBusy ? "Pulling & redeploying..." : "Pull & Redeploy"}
+              </button>
+            )}
+
+            {stack?.portainer_url && (
+              <a
+                href={stack.portainer_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+              >
+                Open Stack in Portainer
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
         </div>
+
+        {redeployConfirm && stack && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+            <span>
+              Pull latest images and redeploy <span className="font-semibold">{stack.name}</span>?
+              {stack.name === "homelab-dashboard" && " (May briefly interrupt dashboard UI)"}
+              {hasLocalOnlyImage &&
+                " (Local-only images cannot be pulled from a remote registry.)"}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleRedeploy(stack.id, true)}
+                disabled={redeployBusy}
+                className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setRedeployConfirm(false)}
+                className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {redeployNotice && (
+          <div
+            role="status"
+            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+              redeployNotice.tone === "ok"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                : "border-rose-500/35 bg-rose-500/10 text-rose-200"
+            }`}
+          >
+            <span>{redeployNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setRedeployNotice(null)}
+              aria-label="Dismiss notice"
+              className="rounded p-0.5 hover:bg-white/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {detailLoading ? (
           <div className="space-y-3">
@@ -175,7 +288,7 @@ export function PortainerStacksView({
                 </div>
 
                 <span className="rounded-full border border-slate-700 px-2.5 py-1 text-[11px] text-slate-400">
-                  Read-only · Edit in Portainer
+                  Edit Compose in Portainer
                 </span>
               </div>
             </section>

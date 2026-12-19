@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -12,9 +13,13 @@ from app.models import (
     PortainerContainerListResponse,
     PortainerStackDetailResponse,
     PortainerStackListResponse,
+    StackRedeployResponse,
     StackSummaryCounts,
+    WatchtowerStatusResponse,
+    WatchtowerTriggerResponse,
 )
 from app.services.portainer_client import PortainerClientError
+from app.services.watchtower_client import WatchtowerClientError
 
 router = APIRouter(prefix="/portainer", tags=["portainer"])
 
@@ -158,3 +163,67 @@ async def get_stack_detail(
         return await client.get_stack_detail(stack_id=stack_id)
     except PortainerClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/stacks/{stack_id}/redeploy", response_model=StackRedeployResponse)
+async def redeploy_stack(
+    stack_id: int,
+    request: Request,
+    pull_image: bool = Query(default=True),
+) -> StackRedeployResponse:
+    client = request.app.state.portainer_client
+    try:
+        return await client.redeploy_stack(stack_id=stack_id, pull_image=pull_image)
+    except PortainerClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/watchtower/status", response_model=WatchtowerStatusResponse)
+async def get_watchtower_status(request: Request) -> WatchtowerStatusResponse:
+    settings = request.app.state.settings
+    wt_client = request.app.state.watchtower_client
+    if not settings.watchtower_configured:
+        return WatchtowerStatusResponse(
+            configured=False,
+            reachable=False,
+            schedule=settings.watchtower_schedule,
+            metrics=None,
+            fetched_at=None,
+            error="Watchtower HTTP API is not configured.",
+        )
+
+    try:
+        metrics = await wt_client.get_metrics()
+    except WatchtowerClientError as exc:
+        return WatchtowerStatusResponse(
+            configured=True,
+            reachable=False,
+            schedule=settings.watchtower_schedule,
+            metrics=None,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            error=str(exc),
+        )
+
+    return WatchtowerStatusResponse(
+        configured=True,
+        reachable=True,
+        schedule=settings.watchtower_schedule,
+        metrics=metrics,
+        fetched_at=datetime.now(timezone.utc).isoformat(),
+        error=None,
+    )
+
+
+@router.post("/watchtower/update", response_model=WatchtowerTriggerResponse)
+async def trigger_watchtower_update(request: Request) -> WatchtowerTriggerResponse:
+    wt_client = request.app.state.watchtower_client
+    try:
+        message, metrics = await wt_client.trigger_update()
+    except WatchtowerClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return WatchtowerTriggerResponse(
+        status="ok",
+        message=message,
+        metrics=metrics,
+        triggered_at=datetime.now(timezone.utc).isoformat(),
+    )

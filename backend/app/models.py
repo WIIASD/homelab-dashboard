@@ -395,6 +395,7 @@ class PortainerContainer(BaseModel):
     health: Literal["healthy", "unhealthy", "starting"] | None = None
     needs_attention: bool = False
     stack: str | None = None
+    auto_update: bool = False
     created_at: str | None = None
     ports: list[ContainerPort] = Field(default_factory=list)
     portainer_url: str | None = None
@@ -528,6 +529,39 @@ class PortainerStackDetailResponse(BaseModel):
     fetched_at: str
 
 
+class StackRedeployResponse(BaseModel):
+    stack_id: int
+    name: str
+    pull_image: bool = True
+    status: str = "ok"
+    message: str
+
+
+class WatchtowerMetrics(BaseModel):
+    scanned: int = 0
+    updated: int = 0
+    failed: int = 0
+    skipped: int = 0
+    scans_total: int = 0
+    scans_skipped_total: int = 0
+
+
+class WatchtowerStatusResponse(BaseModel):
+    configured: bool
+    reachable: bool = False
+    schedule: str | None = None
+    metrics: WatchtowerMetrics | None = None
+    fetched_at: str | None = None
+    error: str | None = None
+
+
+class WatchtowerTriggerResponse(BaseModel):
+    status: str = "ok"
+    message: str
+    metrics: WatchtowerMetrics | None = None
+    triggered_at: str
+
+
 class IntegrationStatus(BaseModel):
     configured: bool
     base_url: str | None = None
@@ -542,3 +576,4 @@ class HealthResponse(BaseModel):
     proxmox: IntegrationStatus
     portainer: IntegrationStatus
     truenas: IntegrationStatus
+    watchtower: IntegrationStatus | None = None

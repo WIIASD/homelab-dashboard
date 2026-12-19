@@ -14,6 +14,7 @@ from app.services.npm_client import NpmClient
 from app.services.portainer_client import PortainerClient
 from app.services.proxmox_client import ProxmoxClient
 from app.services.truenas_client import TrueNasClient
+from app.services.watchtower_client import WatchtowerClient
 
 
 def create_app(
@@ -23,6 +24,7 @@ def create_app(
     proxmox_client: ProxmoxClient | None = None,
     portainer_client: PortainerClient | None = None,
     truenas_client: TrueNasClient | None = None,
+    watchtower_client: WatchtowerClient | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
 
@@ -41,6 +43,7 @@ def create_app(
     app.state.proxmox_client = proxmox_client or ProxmoxClient(resolved_settings)
     app.state.portainer_client = portainer_client or PortainerClient(resolved_settings)
     app.state.truenas_client = truenas_client or TrueNasClient(resolved_settings)
+    app.state.watchtower_client = watchtower_client or WatchtowerClient(resolved_settings)
 
     app.include_router(health.router, prefix="/api")
     app.include_router(proxies.router, prefix="/api")

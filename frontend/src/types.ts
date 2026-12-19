@@ -12,6 +12,7 @@ export interface HealthResponse {
   proxmox: IntegrationStatus;
   portainer: IntegrationStatus;
   truenas: IntegrationStatus;
+  watchtower?: IntegrationStatus | null;
 }
 
 export interface ProxyHost {
@@ -365,6 +366,7 @@ export interface PortainerContainer {
   health: "healthy" | "unhealthy" | "starting" | null;
   needs_attention: boolean;
   stack: string | null;
+  auto_update?: boolean;
   created_at: string | null;
   ports: ContainerPort[];
   portainer_url?: string | null;
@@ -496,4 +498,37 @@ export interface PortainerStackDetailResponse {
   env: ContainerEnvVar[];
   containers: PortainerContainer[];
   fetched_at: string;
+}
+
+export interface StackRedeployResponse {
+  stack_id: number;
+  name: string;
+  pull_image: boolean;
+  status: string;
+  message: string;
+}
+
+export interface WatchtowerMetrics {
+  scanned: number;
+  updated: number;
+  failed: number;
+  skipped: number;
+  scans_total: number;
+  scans_skipped_total: number;
+}
+
+export interface WatchtowerStatusResponse {
+  configured: boolean;
+  reachable: boolean;
+  schedule: string | null;
+  metrics: WatchtowerMetrics | null;
+  fetched_at: string | null;
+  error: string | null;
+}
+
+export interface WatchtowerTriggerResponse {
+  status: string;
+  message: string;
+  metrics: WatchtowerMetrics | null;
+  triggered_at: string;
 }

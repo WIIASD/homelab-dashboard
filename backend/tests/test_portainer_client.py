@@ -55,7 +55,10 @@ async def test_portainer_client_lists_sorts_dedups_ports_and_fetches_logs() -> N
                         "State": "running",
                         "Status": "Up 2 days (healthy)",
                         "Created": 1700000000,
-                        "Labels": {"com.docker.compose.project": "media-stack"},
+                        "Labels": {
+                            "com.docker.compose.project": "media-stack",
+                            "com.centurylinklabs.watchtower.enable": "true",
+                        },
                         "Ports": [
                             {
                                 "IP": "0.0.0.0",
@@ -108,8 +111,10 @@ async def test_portainer_client_lists_sorts_dedups_ports_and_fetches_logs() -> N
     # Attention first, then running, then stopped
     assert [c.name for c in containers] == ["worker-dev", "media", "old-app"]
     assert containers[0].needs_attention is True
+    assert containers[0].auto_update is False
     assert containers[1].health == "healthy"
     assert containers[1].stack == "media-stack"
+    assert containers[1].auto_update is True
     assert len(containers[1].ports) == 1  # IPv4 + IPv6 deduplicated
     assert (
         containers[1].portainer_url
@@ -394,3 +399,52 @@ async def test_portainer_client_stacks_and_inspect() -> None:
     with pytest.raises(PortainerClientError) as exc_missing:
         await client.inspect_container("missing")
     assert exc_missing.value.status_code == 404
+
+
+async def test_portainer_client_redeploy_stack_preserves_env() -> None:
+    import json as _json
+
+    captured_put: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/stacks/7":
+            return httpx.Response(
+                200,
+                json={
+                    "Id": 7,
+                    "Name": "web-stack",
+                    "EndpointId": 2,
+                    "Env": [{"name": "API_TOKEN", "value": "kept-secret"}],
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/stacks/7/file":
+            return httpx.Response(
+                200,
+                json={"StackFileContent": "services:\n  web:\n    image: nginx\n"},
+            )
+        if request.method == "PUT" and request.url.path == "/api/stacks/7":
+            assert request.url.params["endpointId"] == "2"
+            captured_put.update(_json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"Id": 7, "Name": "web-stack"})
+        if request.url.path == "/api/stacks/404":
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    settings = Settings(
+        portainer_url="https://port.example.local",
+        portainer_api_key="ptr-key",
+        portainer_endpoint_id=2,
+    )
+    client = PortainerClient(settings, transport=httpx.MockTransport(handler))
+
+    res = await client.redeploy_stack(7, pull_image=True)
+    assert res.status == "ok"
+    assert res.pull_image is True
+    assert "pulled and redeployed" in res.message
+    assert captured_put["pullImage"] is True
+    assert captured_put["prune"] is False
+    assert captured_put["env"] == [{"name": "API_TOKEN", "value": "kept-secret"}]
+
+    with pytest.raises(PortainerClientError) as exc_nf:
+        await client.redeploy_stack(404)
+    assert exc_nf.value.status_code == 404

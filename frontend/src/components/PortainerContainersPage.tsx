@@ -16,7 +16,12 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { fetchContainerInspect, fetchContainerLogs, performContainerAction } from "../api";
+import {
+  fetchContainerInspect,
+  fetchContainerLogs,
+  performContainerAction,
+  triggerWatchtowerUpdate,
+} from "../api";
 import type { ContainersView } from "../routes";
 import type {
   ContainerLogLine,
@@ -25,6 +30,7 @@ import type {
   PortainerContainerInspectResponse,
   PortainerStackSummary,
   StackSummaryCounts,
+  WatchtowerStatusResponse,
 } from "../types";
 import { PortainerStacksView } from "./PortainerStacksView";
 import { StatusBanner } from "./StatusBanner";
@@ -43,6 +49,8 @@ interface PortainerContainersPageProps {
   stacksError: string | null;
   activeSubTab: ContainersView;
   selectedStackId: number | null;
+  watchtower?: WatchtowerStatusResponse | null;
+  watchtowerLoading?: boolean;
   webUrl: string | null;
   loading: boolean;
   configured: boolean;
@@ -51,6 +59,7 @@ interface PortainerContainersPageProps {
   refreshing: boolean;
   onSelectSubTab: (view: ContainersView) => void;
   onSelectStack: (stackId: number | null) => void;
+  onRefreshWatchtower?: () => void;
   onRefresh: () => void;
 }
 
@@ -81,6 +90,8 @@ export function PortainerContainersPage({
   stacksError,
   activeSubTab,
   selectedStackId,
+  watchtower = null,
+  watchtowerLoading = false,
   webUrl,
   loading,
   configured,
@@ -89,6 +100,7 @@ export function PortainerContainersPage({
   refreshing,
   onSelectSubTab,
   onSelectStack,
+  onRefreshWatchtower,
   onRefresh,
 }: PortainerContainersPageProps) {
   const [filter, setFilter] = useState<ContainerFilter>("all");
@@ -111,10 +123,43 @@ export function PortainerContainersPage({
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
   const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
+  const [watchtowerConfirm, setWatchtowerConfirm] = useState(false);
+  const [watchtowerBusy, setWatchtowerBusy] = useState(false);
   const [actionNotice, setActionNotice] = useState<{
     tone: "ok" | "error";
     text: string;
   } | null>(null);
+
+  const optedInCount = useMemo(
+    () => containers.filter((c) => Boolean(c.auto_update)).length,
+    [containers],
+  );
+  const watchtowerContainer = useMemo(
+    () => containers.find((c) => c.name === "watchtower") ?? null,
+    [containers],
+  );
+
+  const handleRunWatchtower = async () => {
+    setWatchtowerConfirm(false);
+    setWatchtowerBusy(true);
+    setActionNotice(null);
+    try {
+      const res = await triggerWatchtowerUpdate();
+      const summaryText = res.metrics
+        ? ` (${res.metrics.scanned} scanned, ${res.metrics.updated} updated, ${res.metrics.failed} failed)`
+        : "";
+      setActionNotice({ tone: "ok", text: `${res.message}${summaryText}` });
+      onRefresh();
+      onRefreshWatchtower?.();
+    } catch (err) {
+      setActionNotice({
+        tone: "error",
+        text: `Watchtower: ${err instanceof Error ? err.message : "Failed to trigger update"}`,
+      });
+    } finally {
+      setWatchtowerBusy(false);
+    }
+  };
 
   const stackByName = useMemo(() => {
     const map = new Map<string, PortainerStackSummary>();
@@ -347,9 +392,109 @@ export function PortainerContainersPage({
           selectedStackId={selectedStackId}
           onSelectStack={onSelectStack}
           onInspectContainer={handleInspectFromStack}
+          onStackRedeployed={onRefresh}
         />
       ) : (
         <>
+          {/* Watchtower status strip */}
+          {watchtower?.configured && (
+            <section
+              aria-label="Watchtower auto-updates"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      watchtower.reachable ? "bg-emerald-400" : "bg-amber-400"
+                    }`}
+                  />
+                  Watchtower
+                  <span className="font-normal text-slate-400">
+                    {watchtowerLoading
+                      ? "checking..."
+                      : watchtower.reachable
+                        ? "Online"
+                        : "Unavailable"}
+                  </span>
+                </span>
+
+                {watchtower.schedule && (
+                  <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                    {watchtower.schedule}
+                  </span>
+                )}
+
+                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
+                  {optedInCount} opted in
+                </span>
+
+                {watchtower.metrics && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    Last scan: {watchtower.metrics.scanned} scanned ·{" "}
+                    {watchtower.metrics.updated} updated ·{" "}
+                    {watchtower.metrics.failed} failed ·{" "}
+                    {watchtower.metrics.scans_total} runs
+                  </span>
+                )}
+
+                {!watchtower.reachable && watchtower.error && (
+                  <span className="text-[11px] text-amber-300">{watchtower.error}</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {watchtowerConfirm ? (
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-medium text-amber-200">
+                      Run Watchtower update check now?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRunWatchtower}
+                      disabled={watchtowerBusy}
+                      className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWatchtowerConfirm(false)}
+                      className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {watchtowerContainer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelected(watchtowerContainer);
+                          setPanelTab("logs");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
+                      >
+                        <Terminal className="h-3 w-3" />
+                        View Logs
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWatchtowerConfirm(true)}
+                      disabled={watchtowerBusy || !watchtower.reachable}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-100 transition hover:bg-indigo-500/25 disabled:opacity-45"
+                    >
+                      <RotateCw className={`h-3 w-3 ${watchtowerBusy ? "animate-spin" : ""}`} />
+                      {watchtowerBusy ? "Checking..." : "Check for Updates Now"}
+                    </button>
+                  </>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Summary pills */}
       <div className="flex flex-wrap items-center gap-2">
         {(
@@ -467,6 +612,11 @@ export function PortainerContainersPage({
                               {container.stack}
                             </span>
                           ))}
+                        {container.auto_update && (
+                          <span className="rounded-full border border-teal-500/35 bg-teal-500/10 px-2 py-0.5 text-[10px] font-medium text-teal-200">
+                            Auto-update
+                          </span>
+                        )}
                       </div>
 
                       <p className="mt-1 truncate font-mono text-[11px] text-slate-400">

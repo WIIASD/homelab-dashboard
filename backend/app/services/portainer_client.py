@@ -19,6 +19,7 @@ from app.models import (
     PortainerContainerInspectResponse,
     PortainerStackDetailResponse,
     PortainerStackSummary,
+    StackRedeployResponse,
     StackServiceDefinition,
     StackSummaryCounts,
 )
@@ -109,6 +110,9 @@ def _normalize_container(
 
     labels = raw.get("Labels") if isinstance(raw.get("Labels"), dict) else {}
     stack = labels.get("com.docker.compose.project")
+    auto_update = (
+        str(labels.get("com.centurylinklabs.watchtower.enable") or "").strip().lower() == "true"
+    )
 
     created_raw = raw.get("Created")
     created_at: str | None = None
@@ -131,6 +135,7 @@ def _normalize_container(
         health=health,
         needs_attention=needs_attention,
         stack=str(stack) if stack else None,
+        auto_update=auto_update,
         created_at=created_at,
         ports=_parse_ports(raw.get("Ports")),
         portainer_url=portainer_url,
@@ -967,4 +972,104 @@ class PortainerClient:
             ports=_parse_inspect_ports(net_settings.get("Ports")),
             env=_parse_env_block(config.get("Env")),
             portainer_url=portainer_url,
+        )
+
+    async def redeploy_stack(
+        self, stack_id: int, pull_image: bool = True
+    ) -> StackRedeployResponse:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        async with httpx.AsyncClient(
+            verify=self.settings.portainer_verify_ssl,
+            timeout=120.0,
+            transport=self._transport,
+        ) as client:
+            fallback_ep = await self._resolve_endpoint_id(client)
+            try:
+                stack_resp = await client.get(
+                    f"{self.settings.portainer_url}/api/stacks/{stack_id}",
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+            if stack_resp.status_code == 404:
+                raise PortainerClientError(f"Stack '{stack_id}' not found", 404)
+            if stack_resp.status_code in (401, 403):
+                raise PortainerClientError("Portainer API authentication failed", 502)
+            if stack_resp.status_code >= 400:
+                raise PortainerClientError(
+                    f"Portainer stack lookup failed (HTTP {stack_resp.status_code})", 502
+                )
+            stack_raw = stack_resp.json()
+            if not isinstance(stack_raw, dict):
+                raise PortainerClientError("Unexpected response format from Portainer stack API")
+
+            try:
+                file_resp = await client.get(
+                    f"{self.settings.portainer_url}/api/stacks/{stack_id}/file",
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+            if file_resp.status_code >= 400:
+                raise PortainerClientError(
+                    f"Portainer stack file request failed (HTTP {file_resp.status_code})", 502
+                )
+            file_json = file_resp.json()
+            compose_content = (
+                str(file_json.get("StackFileContent") or "") if isinstance(file_json, dict) else ""
+            )
+            if not compose_content.strip():
+                raise PortainerClientError("Stack Compose file is empty", 502)
+
+            name = str(stack_raw.get("Name") or f"stack-{stack_id}")
+            endpoint_id = int(stack_raw.get("EndpointId") or fallback_ep)
+            existing_env = stack_raw.get("Env") if isinstance(stack_raw.get("Env"), list) else []
+
+            try:
+                put_resp = await client.put(
+                    f"{self.settings.portainer_url}/api/stacks/{stack_id}",
+                    params={"endpointId": endpoint_id},
+                    json={
+                        "stackFileContent": compose_content,
+                        "env": existing_env,
+                        "prune": False,
+                        "pullImage": pull_image,
+                    },
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+        if put_resp.status_code in (401, 403):
+            raise PortainerClientError("Portainer API authentication failed", 502)
+        if put_resp.status_code >= 400:
+            detail = ""
+            try:
+                err_json = put_resp.json()
+                if isinstance(err_json, dict):
+                    detail = str(err_json.get("message") or err_json.get("details") or "")
+            except ValueError:
+                detail = ""
+            suffix = f": {detail}" if detail else ""
+            raise PortainerClientError(
+                f"Portainer stack redeploy failed (HTTP {put_resp.status_code}){suffix}", 502
+            )
+
+        action_text = "pulled and redeployed" if pull_image else "redeployed"
+        return StackRedeployResponse(
+            stack_id=stack_id,
+            name=name,
+            pull_image=pull_image,
+            status="ok",
+            message=f"Stack '{name}' {action_text}.",
         )

@@ -35,4 +35,8 @@ async def get_health(request: Request) -> HealthResponse:
             base_url=settings.truenas_url,
             web_url=settings.truenas_web_url or settings.truenas_url,
         ),
+        watchtower=IntegrationStatus(
+            configured=settings.watchtower_configured,
+            base_url=settings.watchtower_url,
+        ),
     )

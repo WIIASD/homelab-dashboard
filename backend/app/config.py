@@ -145,6 +145,11 @@ class Settings:
     host_proc_meminfo_path: Path | None = None
     host_proxmox_vmid: int | None = None
 
+    watchtower_url: str | None = None
+    watchtower_token: str | None = None
+    watchtower_verify_ssl: bool = True
+    watchtower_schedule: str | None = None
+
     data_dir: Path = Path("./data")
     static_dir: Path = Path("/app/static")
 
@@ -172,6 +177,10 @@ class Settings:
     @property
     def truenas_configured(self) -> bool:
         return bool(self.truenas_url) and bool(self.truenas_api_key)
+
+    @property
+    def watchtower_configured(self) -> bool:
+        return bool(self.watchtower_url) and bool(self.watchtower_token)
 
     @property
     def db_path(self) -> Path:
@@ -203,6 +212,10 @@ class Settings:
                 "base_url": self.truenas_url,
                 "web_url": self.truenas_web_url or self.truenas_url,
             },
+            "watchtower": {
+                "configured": self.watchtower_configured,
+                "base_url": self.watchtower_url,
+            },
         }
 
 
@@ -213,12 +226,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     proxmox_file_vars = parse_env_file(environ.get("PROXMOX_ENV_FILE"))
     portainer_file_vars = parse_env_file(environ.get("PORTAINER_ENV_FILE"))
     truenas_file_vars = parse_env_file(environ.get("TRUENAS_ENV_FILE"))
+    watchtower_file_vars = parse_env_file(environ.get("WATCHTOWER_ENV_FILE"))
 
     npm_sources: list[Mapping[str, str]] = [environ, npm_file_vars]
     github_sources: list[Mapping[str, str]] = [environ, github_file_vars]
     proxmox_sources: list[Mapping[str, str]] = [environ, proxmox_file_vars]
     portainer_sources: list[Mapping[str, str]] = [environ, portainer_file_vars]
     truenas_sources: list[Mapping[str, str]] = [environ, truenas_file_vars]
+    watchtower_sources: list[Mapping[str, str]] = [environ, watchtower_file_vars]
 
     npm_base_url = normalize_npm_base_url(
         _first_value(npm_sources, ("NPM_BASE_URL", "NPM_URL", "NPM_API_URL", "NPM_HOST"))
@@ -287,6 +302,22 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     host_proc_meminfo_path = Path(meminfo_raw) if meminfo_raw else None
     host_proxmox_vmid = _parse_optional_int(_first_value([environ], ("HOST_PROXMOX_VMID",)))
 
+    watchtower_url = _strip_suffix(
+        _first_value(watchtower_sources, ("WATCHTOWER_URL", "WATCHTOWER_BASE_URL")), "/v1"
+    )
+    watchtower_token = _clean_secret(
+        _first_value(
+            watchtower_sources,
+            ("WATCHTOWER_HTTP_API_TOKEN", "WATCHTOWER_API_TOKEN", "WATCHTOWER_TOKEN"),
+        )
+    )
+    watchtower_verify_ssl = _resolve_verify_ssl(
+        watchtower_sources, "WATCHTOWER_INSECURE", "WATCHTOWER_VERIFY_SSL"
+    )
+    watchtower_schedule = _first_value(
+        watchtower_sources, ("WATCHTOWER_SCHEDULE_LABEL", "WATCHTOWER_SCHEDULE")
+    )
+
     data_dir = Path(_first_value([environ], ("DATA_DIR",)) or "./data")
     static_dir = Path(_first_value([environ], ("STATIC_DIR",)) or "/app/static")
 
@@ -319,6 +350,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         truenas_cache_ttl_seconds=truenas_cache_ttl_seconds,
         host_proc_meminfo_path=host_proc_meminfo_path,
         host_proxmox_vmid=host_proxmox_vmid,
+        watchtower_url=watchtower_url,
+        watchtower_token=watchtower_token,
+        watchtower_verify_ssl=watchtower_verify_ssl,
+        watchtower_schedule=watchtower_schedule,
         data_dir=data_dir,
         static_dir=static_dir,
     )

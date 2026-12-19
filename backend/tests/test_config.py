@@ -87,6 +87,12 @@ def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
         "TRUENAS_INSECURE=1\n",
         encoding="utf-8",
     )
+    wt_env = tmp_path / "watchtower.env"
+    wt_env.write_text(
+        "WATCHTOWER_URL=http://wt.example.local:8088/\n"
+        "WATCHTOWER_HTTP_API_TOKEN=wt-secret-777\n",
+        encoding="utf-8",
+    )
 
     settings = load_settings(
         {
@@ -103,6 +109,8 @@ def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
             "TRUENAS_ENV_FILE": str(tn_env),
             "TRUENAS_WEB_URL": "https://nas-ui.example.local",
             "TRUENAS_PROXMOX_VMID": "101",
+            "WATCHTOWER_ENV_FILE": str(wt_env),
+            "WATCHTOWER_SCHEDULE_LABEL": "Daily 4:00 AM PT",
             "HOST_PROC_MEMINFO_PATH": "/host/proc/meminfo",
             "HOST_PROXMOX_VMID": "100",
         }
@@ -135,11 +143,17 @@ def test_load_settings_uses_aliases_and_redacts_secrets(tmp_path: Path) -> None:
     assert settings.truenas_proxmox_vmid == 101
     assert settings.truenas_verify_ssl is False
     assert settings.truenas_configured is True
+    assert settings.watchtower_url == "http://wt.example.local:8088"
+    assert settings.watchtower_token == "wt-secret-777"
+    assert settings.watchtower_schedule == "Daily 4:00 AM PT"
+    assert settings.watchtower_configured is True
     assert settings.host_proxmox_vmid == 100
 
     summary = settings.summary()
+    assert summary["watchtower"]["configured"] is True
     assert "file-pass" not in str(summary)
     assert "tok-12345" not in str(summary)
     assert "pve-secret-xyz" not in str(summary)
     assert "ptr-secret-abc" not in str(summary)
     assert "tn-secret-999" not in str(summary)
+    assert "wt-secret-777" not in str(summary)

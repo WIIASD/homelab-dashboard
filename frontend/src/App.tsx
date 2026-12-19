@@ -8,6 +8,7 @@ import {
   fetchPortainerStacks,
   fetchProxmoxOverview,
   fetchProxies,
+  fetchWatchtowerStatus,
   updateProxyMetadata,
 } from "./api";
 import { ActionItemsPage } from "./components/ActionItemsPage";
@@ -28,6 +29,7 @@ import type {
   ProxyHost,
   ProxyMetadataUpdate,
   StackSummaryCounts,
+  WatchtowerStatusResponse,
 } from "./types";
 
 function StatusPill({
@@ -110,6 +112,9 @@ export function App() {
   const [stacksSummary, setStacksSummary] = useState<StackSummaryCounts>(EMPTY_STACK_SUMMARY);
   const [stacksLoading, setStacksLoading] = useState(true);
   const [stacksError, setStacksError] = useState<string | null>(null);
+
+  const [watchtower, setWatchtower] = useState<WatchtowerStatusResponse | null>(null);
+  const [watchtowerLoading, setWatchtowerLoading] = useState(true);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
@@ -227,6 +232,17 @@ export function App() {
     }
   }, []);
 
+  const loadWatchtower = useCallback(async () => {
+    try {
+      const data = await fetchWatchtowerStatus();
+      setWatchtower(data);
+    } catch {
+      setWatchtower(null);
+    } finally {
+      setWatchtowerLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchHealth()
       .then(setHealth)
@@ -238,7 +254,8 @@ export function App() {
     loadProxmox(false);
     loadContainers();
     loadStacks();
-  }, [loadProxies, loadProxmox, loadContainers, loadStacks]);
+    loadWatchtower();
+  }, [loadProxies, loadProxmox, loadContainers, loadStacks, loadWatchtower]);
 
   useEffect(() => {
     loadIssues();
@@ -260,6 +277,7 @@ export function App() {
       loadProxmox(true),
       loadContainers(),
       loadStacks(),
+      loadWatchtower(),
       fetchIssueLabels().then(setLabels).catch(() => {}),
     ]);
     setRefreshing(false);
@@ -532,6 +550,8 @@ export function App() {
             stacksError={stacksError}
             activeSubTab={route.containersView}
             selectedStackId={route.stackId}
+            watchtower={watchtower}
+            watchtowerLoading={watchtowerLoading}
             webUrl={portainerWebUrl}
             loading={containersLoading}
             configured={portainerConfigured}
@@ -544,9 +564,10 @@ export function App() {
             onSelectStack={(id) =>
               navigate(id === null ? "/containers/stacks" : `/containers/stacks/${id}`)
             }
+            onRefreshWatchtower={loadWatchtower}
             onRefresh={async () => {
               setRefreshing(true);
-              await Promise.all([loadContainers(), loadStacks()]);
+              await Promise.all([loadContainers(), loadStacks(), loadWatchtower()]);
               setRefreshing(false);
             }}
           />

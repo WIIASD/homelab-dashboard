@@ -17,6 +17,9 @@ import type {
   ProxyListResponse,
   ProxyMetadataUpdate,
   ProxyOptionsResponse,
+  StackRedeployResponse,
+  WatchtowerStatusResponse,
+  WatchtowerTriggerResponse,
 } from "./types";
 
 async function parseError(response: Response): Promise<string> {
@@ -198,6 +201,30 @@ export async function fetchPortainerStackDetail(
   stackId: number,
 ): Promise<PortainerStackDetailResponse> {
   const res = await fetch(`/api/portainer/stacks/${stackId}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function redeployPortainerStack(
+  stackId: number,
+  pullImage = true,
+): Promise<StackRedeployResponse> {
+  const res = await fetch(
+    `/api/portainer/stacks/${stackId}/redeploy?pull_image=${String(pullImage)}`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchWatchtowerStatus(): Promise<WatchtowerStatusResponse> {
+  const res = await fetch("/api/portainer/watchtower/status");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function triggerWatchtowerUpdate(): Promise<WatchtowerTriggerResponse> {
+  const res = await fetch("/api/portainer/watchtower/update", { method: "POST" });
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

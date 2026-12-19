@@ -507,7 +507,10 @@ def make_portainer_handler():
                             "Image": "demo:latest",
                             "State": "running",
                             "Status": "Up 5 hours (healthy)",
-                            "Labels": {"com.docker.compose.project": "demo"},
+                            "Labels": {
+                                "com.docker.compose.project": "demo",
+                                "com.centurylinklabs.watchtower.enable": "true",
+                            },
                             "Ports": [
                                 {
                                     "IP": "0.0.0.0",
@@ -583,7 +586,10 @@ def make_portainer_handler():
                         "Config": {
                             "Image": "demo:latest",
                             "Env": ["TZ=UTC", "DB_PASSWORD=supersecret"],
-                            "Labels": {"com.docker.compose.project": "demo"},
+                            "Labels": {
+                                "com.docker.compose.project": "demo",
+                                "com.centurylinklabs.watchtower.enable": "true",
+                            },
                         },
                         "HostConfig": {
                             "RestartPolicy": {"Name": "unless-stopped"},
@@ -624,7 +630,64 @@ def make_portainer_handler():
                 return
             self._send_json(404, {"message": "not found"})
 
+        def do_PUT(self) -> None:
+            if self.path.startswith("/api/stacks/1"):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                assert body.get("pullImage") is True
+                env_names = [e.get("name") for e in body.get("env", [])]
+                assert "API_TOKEN" in env_names
+                self._send_json(200, {"Id": 1, "Name": "demo"})
+                return
+            self._send_json(404, {"message": "not found"})
+
     return PortainerHandler
+
+
+def make_watchtower_handler():
+    class WatchtowerHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _authorized(self) -> bool:
+            return self.headers.get("Authorization") == "Bearer mock-wt-token"
+
+        def do_GET(self) -> None:
+            if not self._authorized():
+                self.send_response(401)
+                self.end_headers()
+                return
+            if self.path == "/v1/metrics":
+                payload = (
+                    "watchtower_containers_scanned 1\n"
+                    "watchtower_containers_updated 0\n"
+                    "watchtower_containers_failed 0\n"
+                    "watchtower_containers_skipped 0\n"
+                    "watchtower_scans_total 2\n"
+                    "watchtower_scans_skipped_total 0\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            if not self._authorized():
+                self.send_response(401)
+                self.end_headers()
+                return
+            if self.path == "/v1/update":
+                self.send_response(200)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    return WatchtowerHandler
 
 
 def make_truenas_handler():
@@ -936,6 +999,24 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert cinsp["mounts"][0]["source"] == "/srv/demo"
     assert "supersecret" not in json.dumps(cinsp["env"])
 
+    assert ctrs["items"][0]["auto_update"] is True
+
+    code, redeploy = http_json(
+        f"{base_url}/api/portainer/stacks/1/redeploy?pull_image=true", method="POST"
+    )
+    assert code == 200
+    assert redeploy["status"] == "ok"
+
+    code, wt_status = http_json(f"{base_url}/api/portainer/watchtower/status")
+    assert code == 200
+    assert wt_status["configured"] is True
+    assert wt_status["reachable"] is True
+    assert wt_status["metrics"]["scans_total"] == 2
+
+    code, wt_upd = http_json(f"{base_url}/api/portainer/watchtower/update", method="POST")
+    assert code == 200
+    assert wt_upd["status"] == "ok"
+
 
 def main() -> None:
     state = MockState()
@@ -944,6 +1025,7 @@ def main() -> None:
     pve_port = int(os.environ.get("MOCK_PVE_PORT", "18103"))
     port_port = int(os.environ.get("MOCK_PORTAINER_PORT", "18104"))
     tn_port = int(os.environ.get("MOCK_TRUENAS_PORT", "18105"))
+    wt_port = int(os.environ.get("MOCK_WATCHTOWER_PORT", "18106"))
 
     servers = [
         ThreadingHTTPServer(("127.0.0.1", npm_port), make_npm_handler(state)),
@@ -951,6 +1033,7 @@ def main() -> None:
         ThreadingHTTPServer(("127.0.0.1", pve_port), make_proxmox_handler()),
         ThreadingHTTPServer(("127.0.0.1", port_port), make_portainer_handler()),
         ThreadingHTTPServer(("127.0.0.1", tn_port), make_truenas_handler()),
+        ThreadingHTTPServer(("127.0.0.1", wt_port), make_watchtower_handler()),
     ]
     for srv in servers:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -990,6 +1073,9 @@ def main() -> None:
                 "TRUENAS_URL": f"http://127.0.0.1:{tn_port}",
                 "TRUENAS_API_KEY": "mock-tn-key",
                 "TRUENAS_PROXMOX_VMID": "101",
+                "WATCHTOWER_URL": f"http://127.0.0.1:{wt_port}",
+                "WATCHTOWER_HTTP_API_TOKEN": "mock-wt-token",
+                "WATCHTOWER_SCHEDULE_LABEL": "Daily 4:00 AM PT",
                 "HOST_PROC_MEMINFO_PATH": str(meminfo_file),
                 "HOST_PROXMOX_VMID": "100",
                 "DATA_DIR": tmp_ctx.name,

@@ -1,7 +1,11 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { performContainerAction } from "../api";
+import {
+  performContainerAction,
+  redeployPortainerStack,
+  triggerWatchtowerUpdate,
+} from "../api";
 import { PortainerContainersPage } from "../components/PortainerContainersPage";
 import type { PortainerContainer, PortainerStackSummary } from "../types";
 
@@ -116,6 +120,26 @@ vi.mock("../api", async () => {
       status: "ok",
       message: "Container restarted.",
     }),
+    redeployPortainerStack: vi.fn().mockResolvedValue({
+      stack_id: 7,
+      name: "worker-stack",
+      pull_image: true,
+      status: "ok",
+      message: "Stack 'worker-stack' pulled and redeployed.",
+    }),
+    triggerWatchtowerUpdate: vi.fn().mockResolvedValue({
+      status: "ok",
+      message: "Watchtower update check completed.",
+      metrics: {
+        scanned: 7,
+        updated: 1,
+        failed: 0,
+        skipped: 0,
+        scans_total: 3,
+        scans_skipped_total: 0,
+      },
+      triggered_at: "2026-12-19T04:00:00Z",
+    }),
   };
 });
 
@@ -169,6 +193,7 @@ const sampleContainers: PortainerContainer[] = [
     health: null,
     needs_attention: true,
     stack: "worker-stack",
+    auto_update: true,
     created_at: null,
     ports: [],
     portainer_url: "https://port.example.local/#!/2/docker/containers/bbbb111122223333",
@@ -205,6 +230,21 @@ describe("PortainerContainersPage", () => {
         stacksError={null}
         activeSubTab="containers"
         selectedStackId={null}
+        watchtower={{
+          configured: true,
+          reachable: true,
+          schedule: "Daily 4:00 AM PT",
+          metrics: {
+            scanned: 7,
+            updated: 0,
+            failed: 0,
+            skipped: 0,
+            scans_total: 2,
+            scans_skipped_total: 0,
+          },
+          fetched_at: "2026-12-19T01:00:00Z",
+          error: null,
+        }}
         webUrl="https://port.example.local"
         loading={false}
         configured={true}
@@ -225,6 +265,17 @@ describe("PortainerContainersPage", () => {
     // Clicking the stack badge links to the stack detail view
     await user.click(screen.getByRole("button", { name: "Open stack worker-stack" }));
     expect(onSelectStack).toHaveBeenCalledWith(7);
+
+    // Watchtower status bar + Auto-update badge + Check for Updates Now
+    expect(screen.getByText("Auto-update")).toBeInTheDocument();
+    expect(screen.getByText("Daily 4:00 AM PT")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check for Updates Now" }));
+    expect(screen.getByText(/Run Watchtower update check now\?/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(triggerWatchtowerUpdate).toHaveBeenCalled();
+    });
+    expect(screen.getByText(/Watchtower update check completed\./i)).toBeInTheDocument();
 
     // Stopped container exposes Start directly
     expect(screen.getByRole("button", { name: "Start stopped-app" })).toBeInTheDocument();
@@ -323,5 +374,13 @@ describe("PortainerContainersPage", () => {
       "href",
       "https://port.example.local/#!/2/docker/stacks/worker-stack?id=7&type=2&regular=true",
     );
+
+    await user.click(screen.getByRole("button", { name: "Pull & Redeploy" }));
+    expect(screen.getByText(/Pull latest images and redeploy/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(redeployPortainerStack).toHaveBeenCalledWith(7, true);
+    });
+    expect(screen.getByText(/Stack 'worker-stack' pulled and redeployed\./i)).toBeInTheDocument();
   });
 });
