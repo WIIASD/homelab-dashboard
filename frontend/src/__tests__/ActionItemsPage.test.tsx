@@ -122,4 +122,39 @@ describe("ActionItemsPage", () => {
     await user.click(screen.getByRole("button", { name: /Back to Action Items/i }));
     expect(onSelectIssue).toHaveBeenCalledWith(null);
   });
+
+  it("highlights and scrolls to the targeted comment anchor", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    render(
+      <ActionItemsPage
+        items={sampleIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabel={null}
+        issueQuery=""
+        selectedIssueNumber={42}
+        highlightedCommentId={1}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(scrollIntoView).toHaveBeenCalled();
+    });
+    const commentEl = document.getElementById("comment-1");
+    expect(commentEl).not.toBeNull();
+    expect(commentEl?.className).toContain("ring-indigo-500/40");
+  });
 });

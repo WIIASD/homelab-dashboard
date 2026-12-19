@@ -14,6 +14,7 @@ import { PortainerContainersPage } from "./components/PortainerContainersPage";
 import { ProxmoxSelection, ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
 import { ProxyDirectory } from "./components/ProxyDirectory";
 import { SearchBar } from "./components/SearchBar";
+import { normalizeLegacyHash, parseRoute, type RouteState } from "./routes";
 import type {
   ActionItem,
   ContainerSummary,
@@ -25,53 +26,6 @@ import type {
   ProxyHost,
   ProxyMetadataUpdate,
 } from "./types";
-
-type ActiveTab = "proxies" | "actions" | "server" | "containers";
-
-interface RouteState {
-  tab: ActiveTab;
-  issueNumber: number | null;
-  proxmoxSelection: ProxmoxSelection;
-}
-
-function parseHash(): RouteState {
-  const hash = window.location.hash || "#/";
-  if (hash === "#/containers") {
-    return { tab: "containers", issueNumber: null, proxmoxSelection: null };
-  }
-  const issueMatch = hash.match(/^#\/actions\/(\d+)$/);
-  if (issueMatch) {
-    return { tab: "actions", issueNumber: Number(issueMatch[1]), proxmoxSelection: null };
-  }
-  if (hash === "#/actions") {
-    return { tab: "actions", issueNumber: null, proxmoxSelection: null };
-  }
-  const nodeMatch = hash.match(/^#\/server\/node\/([^/]+)$/);
-  if (nodeMatch) {
-    return {
-      tab: "server",
-      issueNumber: null,
-      proxmoxSelection: { kind: "node", node: decodeURIComponent(nodeMatch[1]) },
-    };
-  }
-  const guestMatch = hash.match(/^#\/server\/(qemu|lxc)\/([^/]+)\/(\d+)$/);
-  if (guestMatch) {
-    return {
-      tab: "server",
-      issueNumber: null,
-      proxmoxSelection: {
-        kind: "guest",
-        guestType: guestMatch[1] as "qemu" | "lxc",
-        node: decodeURIComponent(guestMatch[2]),
-        vmid: Number(guestMatch[3]),
-      },
-    };
-  }
-  if (hash === "#/server") {
-    return { tab: "server", issueNumber: null, proxmoxSelection: null };
-  }
-  return { tab: "proxies", issueNumber: null, proxmoxSelection: null };
-}
 
 function StatusPill({
   label,
@@ -109,7 +63,9 @@ function StatusPill({
 const EMPTY_SUMMARY: ContainerSummary = { total: 0, running: 0, attention: 0, stopped: 0 };
 
 export function App() {
-  const [route, setRoute] = useState<RouteState>(() => parseHash());
+  const [route, setRoute] = useState<RouteState>(() =>
+    parseRoute(window.location.pathname, window.location.hash),
+  );
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
   const [proxies, setProxies] = useState<ProxyHost[]>([]);
@@ -152,15 +108,31 @@ export function App() {
   const [issueQuery, setIssueQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
-  const navigate = useCallback((hash: string) => {
-    window.location.hash = hash;
-    setRoute(parseHash());
+  const navigate = useCallback((path: string) => {
+    if (window.location.pathname + window.location.hash !== path) {
+      window.history.pushState(null, "", path);
+    }
+    setRoute(parseRoute(window.location.pathname, window.location.hash));
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseHash());
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    const upgradeLegacyHash = () => {
+      const legacyTarget = normalizeLegacyHash(window.location.hash);
+      if (legacyTarget !== null) {
+        window.history.replaceState(null, "", legacyTarget);
+      }
+      setRoute(parseRoute(window.location.pathname, window.location.hash));
+    };
+
+    upgradeLegacyHash();
+    const onPopState = () =>
+      setRoute(parseRoute(window.location.pathname, window.location.hash));
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", upgradeLegacyHash);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", upgradeLegacyHash);
+    };
   }, []);
 
   const loadProxies = useCallback(async (refresh = false) => {
@@ -275,17 +247,17 @@ export function App() {
   };
 
   const handleSelectIssue = (number: number | null) => {
-    navigate(number === null ? "#/actions" : `#/actions/${number}`);
+    navigate(number === null ? "/actions" : `/actions/${number}`);
   };
 
   const handleSelectProxmox = (selection: ProxmoxSelection) => {
     if (!selection) {
-      navigate("#/server");
+      navigate("/");
     } else if (selection.kind === "node") {
-      navigate(`#/server/node/${encodeURIComponent(selection.node)}`);
+      navigate(`/server/node/${encodeURIComponent(selection.node)}`);
     } else {
       navigate(
-        `#/server/${selection.guestType}/${encodeURIComponent(selection.node)}/${selection.vmid}`,
+        `/server/${selection.guestType}/${encodeURIComponent(selection.node)}/${selection.vmid}`,
       );
     }
   };
@@ -321,24 +293,24 @@ export function App() {
           <div className="flex items-center gap-2">
             <div className="hidden items-center gap-1.5 xl:flex">
               <StatusPill
+                label="Proxmox"
+                ok={Boolean(health?.proxmox.configured && !pveError)}
+                onClick={() => navigate("/")}
+              />
+              <StatusPill
                 label="NPM"
                 ok={Boolean(health?.npm.configured && !proxiesError)}
-                onClick={() => navigate("#/")}
+                onClick={() => navigate("/proxies")}
               />
               <StatusPill
                 label="GitHub"
                 ok={Boolean(health?.github.configured && !issuesError)}
-                onClick={() => navigate("#/actions")}
-              />
-              <StatusPill
-                label="Proxmox"
-                ok={Boolean(health?.proxmox.configured && !pveError)}
-                onClick={() => navigate("#/server")}
+                onClick={() => navigate("/actions")}
               />
               <StatusPill
                 label="Portainer"
                 ok={Boolean(health?.portainer.configured && !containersError)}
-                onClick={() => navigate("#/containers")}
+                onClick={() => navigate("/containers")}
               />
             </div>
             <button
@@ -357,7 +329,20 @@ export function App() {
         <nav aria-label="Dashboard sections" className="mx-auto flex max-w-7xl gap-1 px-4 sm:px-6">
           <button
             type="button"
-            onClick={() => navigate("#/")}
+            onClick={() => navigate("/")}
+            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+              route.tab === "server"
+                ? "border-indigo-500 text-indigo-200"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            Server Status
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate("/proxies")}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "proxies"
                 ? "border-indigo-500 text-indigo-200"
@@ -370,7 +355,7 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => navigate("#/actions")}
+            onClick={() => navigate("/actions")}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "actions"
                 ? "border-indigo-500 text-indigo-200"
@@ -388,20 +373,7 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => navigate("#/server")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
-              route.tab === "server"
-                ? "border-indigo-500 text-indigo-200"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            Server Status
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate("#/containers")}
+            onClick={() => navigate("/containers")}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "containers"
                 ? "border-indigo-500 text-indigo-200"
@@ -486,6 +458,7 @@ export function App() {
             selectedLabel={issueLabel}
             issueQuery={issueQuery}
             selectedIssueNumber={route.issueNumber}
+            highlightedCommentId={route.commentId}
             refreshing={refreshing}
             onStateFilterChange={setIssueState}
             onLabelFilterChange={setIssueLabel}

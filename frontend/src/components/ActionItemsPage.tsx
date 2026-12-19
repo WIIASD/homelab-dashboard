@@ -25,6 +25,7 @@ interface ActionItemsPageProps {
   selectedLabel: string | null;
   issueQuery: string;
   selectedIssueNumber: number | null;
+  highlightedCommentId?: number | null;
   refreshing: boolean;
   onStateFilterChange: (state: "open" | "closed") => void;
   onLabelFilterChange: (label: string | null) => void;
@@ -64,6 +65,7 @@ export function ActionItemsPage({
   selectedLabel,
   issueQuery,
   selectedIssueNumber,
+  highlightedCommentId = null,
   refreshing,
   onStateFilterChange,
   onLabelFilterChange,
@@ -101,6 +103,14 @@ export function ActionItemsPage({
       cancelled = true;
     };
   }, [selectedIssueNumber]);
+
+  useEffect(() => {
+    if (detailLoading || !detail || highlightedCommentId === null) return;
+    const el = document.getElementById(`comment-${highlightedCommentId}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [detail, detailLoading, highlightedCommentId]);
 
   if (selectedIssueNumber !== null) {
     const issue = detail?.item;
@@ -228,33 +238,44 @@ export function ActionItemsPage({
               </h3>
 
               {detail && detail.comments.length > 0 ? (
-                detail.comments.map((comment) => (
-                  <article
-                    key={comment.id}
-                    className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
-                      <span>
-                        <span className="font-semibold text-slate-200">{comment.author}</span>{" "}
-                        <span className="ml-1 text-slate-500">
-                          {formatDate(comment.created_at)}
+                detail.comments.map((comment) => {
+                  const isHighlighted = highlightedCommentId === comment.id;
+                  return (
+                    <article
+                      key={comment.id}
+                      id={`comment-${comment.id}`}
+                      className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
+                        isHighlighted
+                          ? "border-indigo-500/70 bg-indigo-950/25 ring-1 ring-indigo-500/40"
+                          : "border-slate-800 bg-slate-900/65"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                        <span>
+                          <span className="font-semibold text-slate-200">{comment.author}</span>{" "}
+                          <a
+                            href={`#comment-${comment.id}`}
+                            className="ml-1 text-slate-500 hover:text-indigo-300 hover:underline"
+                          >
+                            {formatDate(comment.created_at)}
+                          </a>
                         </span>
-                      </span>
-                      <a
-                        href={comment.html_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-slate-500 hover:text-indigo-300"
-                        aria-label="Open comment on GitHub"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    </div>
-                    <div className="p-4">
-                      <MarkdownView content={comment.body} />
-                    </div>
-                  </article>
-                ))
+                        <a
+                          href={comment.html_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-slate-500 hover:text-indigo-300"
+                          aria-label="Open comment on GitHub"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                      <div className="p-4">
+                        <MarkdownView content={comment.body} />
+                      </div>
+                    </article>
+                  );
+                })
               ) : (
                 <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 px-4 py-6 text-center text-xs text-slate-500">
                   No comments yet. Add notes or close this item directly in GitHub.

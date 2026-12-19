@@ -663,6 +663,14 @@ def run_assertions(base_url: str, state: MockState) -> None:
         assert resp.status == 200
         assert '<div id="root"></div>' in html
 
+    for spa_path in ("/actions/1", "/proxies"):
+        with urllib.request.urlopen(f"{base_url}{spa_path}", timeout=5) as resp:
+            ctype = resp.headers.get("Content-Type", "")
+            body = resp.read().decode("utf-8")
+            assert resp.status == 200
+            assert "text/html" in ctype
+            assert '<div id="root"></div>' in body
+
     code, health = http_json(f"{base_url}/api/health")
     assert code == 200
     for key in ("npm", "github", "proxmox", "portainer", "truenas"):
