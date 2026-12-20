@@ -1,6 +1,7 @@
 import type {
   ActionItemDetailResponse,
   ActionItemListResponse,
+  AvailableGitHubRepo,
   ContainerActionResponse,
   ContainerLogsResponse,
   HealthResponse,
@@ -18,6 +19,8 @@ import type {
   ProxyMetadataUpdate,
   ProxyOptionsResponse,
   StackRedeployResponse,
+  TrackedIssueRepoStatus,
+  TrackedRepoListResponse,
   WatchtowerStatusResponse,
   WatchtowerTriggerResponse,
 } from "./types";
@@ -102,25 +105,64 @@ export async function fetchIssues(params: {
   state: "open" | "closed" | "all";
   label?: string;
   q?: string;
+  repo?: string | null;
 }): Promise<ActionItemListResponse> {
   const search = new URLSearchParams({ state: params.state });
   if (params.label) search.set("label", params.label);
   if (params.q) search.set("q", params.q);
+  if (params.repo) search.set("repo", params.repo);
   const res = await fetch(`/api/issues?${search.toString()}`);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
 
-export async function fetchIssueDetail(number: number): Promise<ActionItemDetailResponse> {
-  const res = await fetch(`/api/issues/${number}`);
+export async function fetchIssueDetail(
+  number: number,
+  repo?: string | null,
+): Promise<ActionItemDetailResponse> {
+  const query = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+  const res = await fetch(`/api/issues/${number}${query}`);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
 
-export async function fetchIssueLabels(): Promise<IssueLabel[]> {
-  const res = await fetch("/api/issues/labels");
+export async function fetchIssueLabels(repo?: string | null): Promise<IssueLabel[]> {
+  const query = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+  const res = await fetch(`/api/issues/labels${query}`);
   if (!res.ok) return [];
   return res.json();
+}
+
+export async function fetchTrackedIssueRepos(): Promise<TrackedRepoListResponse> {
+  const res = await fetch("/api/issues/repos");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchAvailableGitHubRepos(): Promise<AvailableGitHubRepo[]> {
+  const res = await fetch("/api/issues/repos/available");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function addTrackedIssueRepo(payload: {
+  full_name: string;
+  label?: string | null;
+}): Promise<TrackedIssueRepoStatus> {
+  const res = await fetch("/api/issues/repos", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function removeTrackedIssueRepo(slug: string): Promise<void> {
+  const res = await fetch(`/api/issues/repos/${encodeURIComponent(slug)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(await parseError(res));
 }
 
 export async function fetchProxmoxOverview(refresh = false): Promise<ProxmoxOverviewResponse> {

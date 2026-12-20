@@ -8,6 +8,7 @@ import {
   fetchPortainerStacks,
   fetchProxmoxOverview,
   fetchProxies,
+  fetchTrackedIssueRepos,
   fetchWatchtowerStatus,
   updateProxyMetadata,
 } from "./api";
@@ -29,6 +30,7 @@ import type {
   ProxyHost,
   ProxyMetadataUpdate,
   StackSummaryCounts,
+  TrackedIssueRepoStatus,
   WatchtowerStatusResponse,
 } from "./types";
 
@@ -89,6 +91,7 @@ export function App() {
   const [issuesRepoUrl, setIssuesRepoUrl] = useState<string | null>(null);
   const [issuesError, setIssuesError] = useState<string | null>(null);
   const [openIssueCount, setOpenIssueCount] = useState<number>(0);
+  const [trackedRepos, setTrackedRepos] = useState<TrackedIssueRepoStatus[]>([]);
 
   const [pveNodes, setPveNodes] = useState<ProxmoxNode[]>([]);
   const [pveGuests, setPveGuests] = useState<ProxmoxGuest[]>([]);
@@ -164,19 +167,44 @@ export function App() {
     }
   }, []);
 
+  const activeRepo = useMemo(() => {
+    if (trackedRepos.length === 0) return null;
+    if (route.issueRepoSlug) {
+      return trackedRepos.find((r) => r.slug === route.issueRepoSlug) ?? null;
+    }
+    return trackedRepos.find((r) => r.is_default) ?? trackedRepos[0];
+  }, [trackedRepos, route.issueRepoSlug]);
+
+  const activeRepoParam =
+    route.issueRepoSlug ?? (activeRepo && !activeRepo.is_default ? activeRepo.slug : null);
+
+  const loadTrackedRepos = useCallback(async () => {
+    try {
+      const data = await fetchTrackedIssueRepos();
+      setTrackedRepos(data.items);
+      const totalOpen = data.items.reduce((acc, r) => acc + (r.open_count ?? 0), 0);
+      if (data.items.length > 0 && data.items.some((r) => r.open_count !== null)) {
+        setOpenIssueCount(totalOpen);
+      }
+    } catch {
+      // ignore repo list errors; fall back to default repo fetch
+    }
+  }, []);
+
   const loadIssues = useCallback(async () => {
     try {
       const data = await fetchIssues({
         state: issueState,
         label: issueLabel ?? undefined,
         q: issueQuery || undefined,
+        repo: activeRepoParam ?? undefined,
       });
       setIssues(data.items);
       setIssuesConfigured(data.configured);
       setIssuesRepo(data.repo);
       setIssuesRepoUrl(data.repo_url);
       setIssuesError(data.error);
-      if (issueState === "open" && !issueLabel && !issueQuery) {
+      if (trackedRepos.length === 0 && issueState === "open" && !issueLabel && !issueQuery) {
         setOpenIssueCount(data.items.length);
       }
     } catch (err) {
@@ -184,7 +212,7 @@ export function App() {
     } finally {
       setIssuesLoading(false);
     }
-  }, [issueState, issueLabel, issueQuery]);
+  }, [issueState, issueLabel, issueQuery, activeRepoParam, trackedRepos.length]);
 
   const loadProxmox = useCallback(async (refresh = false) => {
     try {
@@ -247,19 +275,20 @@ export function App() {
     fetchHealth()
       .then(setHealth)
       .catch(() => setHealth(null));
-    fetchIssueLabels()
-      .then(setLabels)
-      .catch(() => setLabels([]));
+    loadTrackedRepos();
     loadProxies(false);
     loadProxmox(false);
     loadContainers();
     loadStacks();
     loadWatchtower();
-  }, [loadProxies, loadProxmox, loadContainers, loadStacks, loadWatchtower]);
+  }, [loadTrackedRepos, loadProxies, loadProxmox, loadContainers, loadStacks, loadWatchtower]);
 
   useEffect(() => {
     loadIssues();
-  }, [loadIssues]);
+    fetchIssueLabels(activeRepoParam)
+      .then(setLabels)
+      .catch(() => setLabels([]));
+  }, [loadIssues, activeRepoParam]);
 
   useEffect(() => {
     if (route.tab !== "server" || route.proxmoxSelection !== null || !pveAutoRefresh) return;
@@ -273,12 +302,13 @@ export function App() {
     setRefreshing(true);
     await Promise.all([
       loadProxies(true),
+      loadTrackedRepos(),
       loadIssues(),
       loadProxmox(true),
       loadContainers(),
       loadStacks(),
       loadWatchtower(),
-      fetchIssueLabels().then(setLabels).catch(() => {}),
+      fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
     ]);
     setRefreshing(false);
   };
@@ -288,8 +318,21 @@ export function App() {
     await loadProxies(false);
   };
 
+  const handleSelectRepo = (slug: string | null) => {
+    setIssueLabel(null);
+    setIssueQuery("");
+    if (!slug) {
+      navigate("/actions");
+      return;
+    }
+    const target = trackedRepos.find((r) => r.slug === slug);
+    navigate(target?.is_default ? "/actions" : `/actions/${encodeURIComponent(slug)}`);
+  };
+
   const handleSelectIssue = (number: number | null) => {
-    navigate(number === null ? "/actions" : `/actions/${number}`);
+    const isNonDefault = Boolean(activeRepo && !activeRepo.is_default);
+    const base = isNonDefault ? `/actions/${encodeURIComponent(activeRepo!.slug)}` : "/actions";
+    navigate(number === null ? base : `${base}/${number}`);
   };
 
   const handleSelectProxmox = (selection: ProxmoxSelection) => {
@@ -501,7 +544,16 @@ export function App() {
             issueQuery={issueQuery}
             selectedIssueNumber={route.issueNumber}
             highlightedCommentId={route.commentId}
+            trackedRepos={trackedRepos}
+            activeRepoSlug={activeRepoParam}
             refreshing={refreshing}
+            onSelectRepo={handleSelectRepo}
+            onReposChanged={async (nextSlug) => {
+              await loadTrackedRepos();
+              if (nextSlug !== undefined) {
+                navigate(nextSlug ? `/actions/${encodeURIComponent(nextSlug)}` : "/actions");
+              }
+            }}
             onStateFilterChange={setIssueState}
             onLabelFilterChange={setIssueLabel}
             onIssueQueryChange={setIssueQuery}
@@ -509,8 +561,9 @@ export function App() {
             onRefresh={async () => {
               setRefreshing(true);
               await Promise.all([
+                loadTrackedRepos(),
                 loadIssues(),
-                fetchIssueLabels().then(setLabels).catch(() => {}),
+                fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
               ]);
               setRefreshing(false);
             }}

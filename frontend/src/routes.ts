@@ -5,6 +5,7 @@ export type ContainersView = "containers" | "stacks";
 
 export interface RouteState {
   tab: ActiveTab;
+  issueRepoSlug: string | null;
   issueNumber: number | null;
   commentId: number | null;
   proxmoxSelection: ProxmoxSelection;
@@ -40,6 +41,7 @@ export function parseRoute(pathname: string, hash: string): RouteState {
   const commentId = commentMatch ? Number(commentMatch[1]) : null;
 
   const base: Omit<RouteState, "tab"> = {
+    issueRepoSlug: null,
     issueNumber: null,
     commentId: null,
     proxmoxSelection: null,
@@ -68,6 +70,24 @@ export function parseRoute(pathname: string, hash: string): RouteState {
   const issueMatch = path.match(/^\/actions\/(\d+)$/);
   if (issueMatch) {
     return { ...base, tab: "actions", issueNumber: Number(issueMatch[1]), commentId };
+  }
+  const repoIssueMatch = path.match(/^\/actions\/([A-Za-z0-9._-]+)\/(\d+)$/);
+  if (repoIssueMatch && !/^\d+$/.test(repoIssueMatch[1])) {
+    return {
+      ...base,
+      tab: "actions",
+      issueRepoSlug: repoIssueMatch[1],
+      issueNumber: Number(repoIssueMatch[2]),
+      commentId,
+    };
+  }
+  const repoTabMatch = path.match(/^\/actions\/([A-Za-z0-9._-]+)$/);
+  if (repoTabMatch && !/^\d+$/.test(repoTabMatch[1])) {
+    return {
+      ...base,
+      tab: "actions",
+      issueRepoSlug: repoTabMatch[1],
+    };
   }
   if (path === "/actions") {
     return { ...base, tab: "actions" };

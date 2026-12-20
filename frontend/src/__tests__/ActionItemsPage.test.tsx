@@ -1,13 +1,39 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import {
+  addTrackedIssueRepo,
+  removeTrackedIssueRepo,
+} from "../api";
 import { ActionItemsPage } from "../components/ActionItemsPage";
-import type { ActionItem, IssueLabel } from "../types";
+import type { ActionItem, IssueLabel, TrackedIssueRepoStatus } from "../types";
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return {
     ...actual,
+    fetchAvailableGitHubRepos: vi.fn().mockResolvedValue([
+      {
+        full_name: "owner/web",
+        name: "web",
+        private: false,
+        open_issues_count: 3,
+        already_tracked: false,
+      },
+    ]),
+    addTrackedIssueRepo: vi.fn().mockResolvedValue({
+      slug: "web",
+      full_name: "owner/web",
+      label: "Web",
+      is_default: false,
+      sort_order: 2,
+      created_at: "2026-01-01T00:00:00Z",
+      repo_url: "https://github.com/owner/web",
+      is_private: false,
+      open_count: 3,
+      error: null,
+    }),
+    removeTrackedIssueRepo: vi.fn().mockResolvedValue(undefined),
     fetchIssueDetail: vi.fn().mockResolvedValue({
       item: {
         number: 42,
@@ -156,5 +182,85 @@ describe("ActionItemsPage", () => {
     const commentEl = document.getElementById("comment-1");
     expect(commentEl).not.toBeNull();
     expect(commentEl?.className).toContain("ring-indigo-500/40");
+  });
+
+  it("supports repo sub-tabs, adding a repo, and removing with confirm", async () => {
+    const user = userEvent.setup();
+    const onSelectRepo = vi.fn();
+    const onReposChanged = vi.fn();
+    const repos: TrackedIssueRepoStatus[] = [
+      {
+        slug: "ops",
+        full_name: "owner/ops",
+        label: "ops",
+        is_default: true,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        repo_url: "https://github.com/owner/ops",
+        is_private: true,
+        open_count: 1,
+        error: null,
+      },
+      {
+        slug: "app",
+        full_name: "owner/app",
+        label: "app",
+        is_default: false,
+        sort_order: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        repo_url: "https://github.com/owner/app",
+        is_private: false,
+        open_count: 2,
+        error: null,
+      },
+    ];
+
+    render(
+      <ActionItemsPage
+        items={sampleIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabel={null}
+        issueQuery=""
+        selectedIssueNumber={null}
+        trackedRepos={repos}
+        activeRepoSlug={null}
+        refreshing={false}
+        onSelectRepo={onSelectRepo}
+        onReposChanged={onReposChanged}
+        onStateFilterChange={vi.fn()}
+        onLabelFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: /app/i }));
+    expect(onSelectRepo).toHaveBeenCalledWith("app");
+
+    await user.click(screen.getByRole("button", { name: /Add Repo/i }));
+    await waitFor(() => {
+      expect(screen.getByText("owner/web")).toBeInTheDocument();
+    });
+
+    await user.type(screen.getByLabelText("Repository full name"), "owner/web");
+    await user.type(screen.getByLabelText("Repository tab label"), "Web");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(addTrackedIssueRepo).toHaveBeenCalledWith({ full_name: "owner/web", label: "Web" });
+    });
+    expect(onReposChanged).toHaveBeenCalledWith("web");
+
+    await user.click(screen.getByRole("button", { name: "Remove owner/app" }));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(removeTrackedIssueRepo).toHaveBeenCalledWith("app");
+    });
   });
 });

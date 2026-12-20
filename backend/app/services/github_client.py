@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 from app.config import Settings
 from app.models import ActionItem, IssueComment, IssueLabel
+
+_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 class GitHubClientError(Exception):
@@ -70,16 +73,25 @@ class GitHubIssuesClient:
 
     @property
     def repo_url(self) -> str | None:
-        if not self.settings.github_issues_repo:
-            return None
-        return f"https://github.com/{self.settings.github_issues_repo}"
+        return self.repo_url_for(self.settings.github_issues_repo)
 
-    def _ensure_configured(self) -> tuple[str, str]:
-        if not self.settings.github_token or not self.settings.github_issues_repo:
+    def repo_url_for(self, repo: str | None) -> str | None:
+        target = (repo or "").strip()
+        if not target:
+            return None
+        return f"https://github.com/{target}"
+
+    def _ensure_configured(self, repo: str | None = None) -> tuple[str, str]:
+        target = (repo or self.settings.github_issues_repo or "").strip()
+        if not self.settings.github_token or not target:
             raise GitHubClientError(
                 "GitHub Issues integration is not configured", status_code=503
             )
-        return self.settings.github_token, self.settings.github_issues_repo
+        if not _REPO_NAME_RE.match(target):
+            raise GitHubClientError(
+                "Invalid repository name; expected 'owner/repo'", status_code=400
+            )
+        return self.settings.github_token, target
 
     def _headers(self, token: str) -> dict[str, str]:
         return {
@@ -116,8 +128,9 @@ class GitHubIssuesClient:
         state: str = "open",
         label: str | None = None,
         query: str | None = None,
+        repo: str | None = None,
     ) -> list[ActionItem]:
-        token, repo = self._ensure_configured()
+        token, target_repo = self._ensure_configured(repo)
         params: dict[str, Any] = {
             "state": state if state in ("open", "closed", "all") else "open",
             "per_page": 100,
@@ -130,14 +143,14 @@ class GitHubIssuesClient:
         async with self._build_client() as client:
             try:
                 resp = await client.get(
-                    f"{self.settings.github_api_url}/repos/{repo}/issues",
+                    f"{self.settings.github_api_url}/repos/{target_repo}/issues",
                     params=params,
                     headers=self._headers(token),
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
-        self._handle_error_status(resp, repo)
+        self._handle_error_status(resp, target_repo)
         raw_items = resp.json()
         if not isinstance(raw_items, list):
             raise GitHubClientError("Unexpected response format from GitHub API", status_code=502)
@@ -160,28 +173,32 @@ class GitHubIssuesClient:
             ]
         return items
 
-    async def get_issue_detail(self, number: int) -> tuple[ActionItem, list[IssueComment]]:
-        token, repo = self._ensure_configured()
+    async def get_issue_detail(
+        self, number: int, repo: str | None = None
+    ) -> tuple[ActionItem, list[IssueComment]]:
+        token, target_repo = self._ensure_configured(repo)
         async with self._build_client() as client:
             try:
                 resp = await client.get(
-                    f"{self.settings.github_api_url}/repos/{repo}/issues/{number}",
+                    f"{self.settings.github_api_url}/repos/{target_repo}/issues/{number}",
                     headers=self._headers(token),
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
             self._handle_error_status(
-                resp, repo, not_found_msg=f"Issue #{number} not found in '{repo}'"
+                resp, target_repo, not_found_msg=f"Issue #{number} not found in '{target_repo}'"
             )
             raw_issue = resp.json()
             if not isinstance(raw_issue, dict) or "pull_request" in raw_issue:
-                raise GitHubClientError(f"Issue #{number} not found in '{repo}'", status_code=404)
+                raise GitHubClientError(
+                    f"Issue #{number} not found in '{target_repo}'", status_code=404
+                )
 
             comments: list[IssueComment] = []
             try:
                 c_resp = await client.get(
-                    f"{self.settings.github_api_url}/repos/{repo}/issues/{number}/comments",
+                    f"{self.settings.github_api_url}/repos/{target_repo}/issues/{number}/comments",
                     params={"per_page": 100},
                     headers=self._headers(token),
                 )
@@ -196,28 +213,32 @@ class GitHubIssuesClient:
 
         return _normalize_issue(raw_issue), comments
 
-    async def list_labels(self) -> list[IssueLabel]:
-        token, repo = self._ensure_configured()
+    async def list_labels(self, repo: str | None = None) -> list[IssueLabel]:
+        token, target_repo = self._ensure_configured(repo)
         async with self._build_client() as client:
             try:
                 resp = await client.get(
-                    f"{self.settings.github_api_url}/repos/{repo}/labels",
+                    f"{self.settings.github_api_url}/repos/{target_repo}/labels",
                     params={"per_page": 100},
                     headers=self._headers(token),
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
-        self._handle_error_status(resp, repo)
+        self._handle_error_status(resp, target_repo)
         raw_items = resp.json()
         if not isinstance(raw_items, list):
             raise GitHubClientError("Unexpected response format from GitHub API", status_code=502)
         return [_normalize_label(item) for item in raw_items if isinstance(item, dict)]
 
     async def create_issue(
-        self, title: str, body: str = "", labels: list[str] | None = None
+        self,
+        title: str,
+        body: str = "",
+        labels: list[str] | None = None,
+        repo: str | None = None,
     ) -> ActionItem:
-        token, repo = self._ensure_configured()
+        token, target_repo = self._ensure_configured(repo)
         payload: dict[str, Any] = {"title": title.strip(), "body": body}
         if labels:
             payload["labels"] = labels
@@ -225,14 +246,14 @@ class GitHubIssuesClient:
         async with self._build_client() as client:
             try:
                 resp = await client.post(
-                    f"{self.settings.github_api_url}/repos/{repo}/issues",
+                    f"{self.settings.github_api_url}/repos/{target_repo}/issues",
                     json=payload,
                     headers=self._headers(token),
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
-        self._handle_error_status(resp, repo)
+        self._handle_error_status(resp, target_repo)
         return _normalize_issue(resp.json())
 
     async def update_issue(
@@ -242,8 +263,9 @@ class GitHubIssuesClient:
         title: str | None = None,
         body: str | None = None,
         labels: list[str] | None = None,
+        repo: str | None = None,
     ) -> ActionItem:
-        token, repo = self._ensure_configured()
+        token, target_repo = self._ensure_configured(repo)
         payload: dict[str, Any] = {}
         if state is not None:
             payload["state"] = state
@@ -257,12 +279,48 @@ class GitHubIssuesClient:
         async with self._build_client() as client:
             try:
                 resp = await client.patch(
-                    f"{self.settings.github_api_url}/repos/{repo}/issues/{number}",
+                    f"{self.settings.github_api_url}/repos/{target_repo}/issues/{number}",
                     json=payload,
                     headers=self._headers(token),
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
-        self._handle_error_status(resp, repo)
+        self._handle_error_status(resp, target_repo)
         return _normalize_issue(resp.json())
+
+    async def get_repo_info(self, repo: str) -> dict[str, Any]:
+        token, target_repo = self._ensure_configured(repo)
+        async with self._build_client() as client:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{target_repo}",
+                    headers=self._headers(token),
+                )
+            except httpx.HTTPError as exc:
+                raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
+
+        self._handle_error_status(resp, target_repo)
+        raw = resp.json()
+        if not isinstance(raw, dict):
+            raise GitHubClientError("Unexpected response format from GitHub API", status_code=502)
+        return raw
+
+    async def list_accessible_repos(self) -> list[dict[str, Any]]:
+        if not self.settings.github_token:
+            raise GitHubClientError("GitHub token is not configured", status_code=503)
+        async with self._build_client() as client:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/user/repos",
+                    params={"per_page": 100, "sort": "updated"},
+                    headers=self._headers(self.settings.github_token),
+                )
+            except httpx.HTTPError as exc:
+                raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
+
+        self._handle_error_status(resp, "user/repos")
+        raw = resp.json()
+        if not isinstance(raw, list):
+            raise GitHubClientError("Unexpected response format from GitHub API", status_code=502)
+        return [item for item in raw if isinstance(item, dict) and item.get("full_name")]

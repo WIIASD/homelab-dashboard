@@ -38,6 +38,7 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.metadata_store = MetadataStore(resolved_settings.db_path)
+    app.state.metadata_store.seed_tracked_repos(resolved_settings.github_issues_repos)
     app.state.npm_client = npm_client or NpmClient(resolved_settings)
     app.state.github_client = github_client or GitHubIssuesClient(resolved_settings)
     app.state.proxmox_client = proxmox_client or ProxmoxClient(resolved_settings)

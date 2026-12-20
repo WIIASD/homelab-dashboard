@@ -1,15 +1,30 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
   CircleDot,
   ExternalLink,
+  Lock,
   MessageSquare,
+  Plus,
   RefreshCw,
   Search,
+  Trash2,
+  X,
 } from "lucide-react";
-import { fetchIssueDetail } from "../api";
-import type { ActionItem, ActionItemDetailResponse, IssueLabel } from "../types";
+import {
+  addTrackedIssueRepo,
+  fetchAvailableGitHubRepos,
+  fetchIssueDetail,
+  removeTrackedIssueRepo,
+} from "../api";
+import type {
+  ActionItem,
+  ActionItemDetailResponse,
+  AvailableGitHubRepo,
+  IssueLabel,
+  TrackedIssueRepoStatus,
+} from "../types";
 import { MarkdownView } from "./MarkdownView";
 import { StatusBanner } from "./StatusBanner";
 
@@ -26,7 +41,11 @@ interface ActionItemsPageProps {
   issueQuery: string;
   selectedIssueNumber: number | null;
   highlightedCommentId?: number | null;
+  trackedRepos?: TrackedIssueRepoStatus[];
+  activeRepoSlug?: string | null;
   refreshing: boolean;
+  onSelectRepo?: (slug: string | null) => void;
+  onReposChanged?: (nextSlug?: string | null) => void | Promise<void>;
   onStateFilterChange: (state: "open" | "closed") => void;
   onLabelFilterChange: (label: string | null) => void;
   onIssueQueryChange: (q: string) => void;
@@ -66,7 +85,11 @@ export function ActionItemsPage({
   issueQuery,
   selectedIssueNumber,
   highlightedCommentId = null,
+  trackedRepos = [],
+  activeRepoSlug = null,
   refreshing,
+  onSelectRepo,
+  onReposChanged,
   onStateFilterChange,
   onLabelFilterChange,
   onIssueQueryChange,
@@ -77,6 +100,16 @@ export function ActionItemsPage({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
+  const [manageOpen, setManageOpen] = useState(false);
+  const [newRepoName, setNewRepoName] = useState("");
+  const [newRepoLabel, setNewRepoLabel] = useState("");
+  const [repoBusy, setRepoBusy] = useState(false);
+  const [repoError, setRepoError] = useState<string | null>(null);
+  const [confirmRemoveSlug, setConfirmRemoveSlug] = useState<string | null>(null);
+  const [availableRepos, setAvailableRepos] = useState<AvailableGitHubRepo[]>([]);
+  const [availableLoading, setAvailableLoading] = useState(false);
+  const [availableFilter, setAvailableFilter] = useState("");
+
   useEffect(() => {
     if (selectedIssueNumber === null) {
       setDetail(null);
@@ -86,7 +119,7 @@ export function ActionItemsPage({
     let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
-    fetchIssueDetail(selectedIssueNumber)
+    fetchIssueDetail(selectedIssueNumber, activeRepoSlug)
       .then((data) => {
         if (!cancelled) setDetail(data);
       })
@@ -102,7 +135,90 @@ export function ActionItemsPage({
     return () => {
       cancelled = true;
     };
-  }, [selectedIssueNumber]);
+  }, [selectedIssueNumber, activeRepoSlug]);
+
+  useEffect(() => {
+    if (!manageOpen) return;
+    let cancelled = false;
+    setAvailableLoading(true);
+    fetchAvailableGitHubRepos()
+      .then((list) => {
+        if (!cancelled) setAvailableRepos(list);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableRepos([]);
+      })
+      .finally(() => {
+        if (!cancelled) setAvailableLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [manageOpen]);
+
+  const filteredAvailable = useMemo(() => {
+    const q = availableFilter.trim().toLowerCase();
+    return availableRepos
+      .filter((r) => !r.already_tracked)
+      .filter((r) => !q || r.full_name.toLowerCase().includes(q));
+  }, [availableRepos, availableFilter]);
+
+  const handleAddRepo = async (fullName: string, label?: string | null) => {
+    setRepoBusy(true);
+    setRepoError(null);
+    try {
+      const added = await addTrackedIssueRepo({
+        full_name: fullName.trim(),
+        label: label?.trim() || null,
+      });
+      setNewRepoName("");
+      setNewRepoLabel("");
+      setAvailableRepos((prev) =>
+        prev.map((r) =>
+          r.full_name.toLowerCase() === added.full_name.toLowerCase()
+            ? { ...r, already_tracked: true }
+            : r,
+        ),
+      );
+      await onReposChanged?.(added.is_default ? null : added.slug);
+    } catch (err) {
+      setRepoError(err instanceof Error ? err.message : "Failed to add repository");
+    } finally {
+      setRepoBusy(false);
+    }
+  };
+
+  const handleAddSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newRepoName.trim()) return;
+    await handleAddRepo(newRepoName, newRepoLabel);
+  };
+
+  const handleRemoveRepo = async (slug: string) => {
+    setRepoBusy(true);
+    setRepoError(null);
+    try {
+      await removeTrackedIssueRepo(slug);
+      setConfirmRemoveSlug(null);
+      const removedActive =
+        activeRepoSlug === slug ||
+        (activeRepoSlug === null && trackedRepos.find((r) => r.is_default)?.slug === slug);
+      await onReposChanged?.(removedActive ? null : undefined);
+      setAvailableRepos((prev) =>
+        prev.map((r) => {
+          const matched = trackedRepos.find((t) => t.slug === slug);
+          if (matched && r.full_name.toLowerCase() === matched.full_name.toLowerCase()) {
+            return { ...r, already_tracked: false };
+          }
+          return r;
+        }),
+      );
+    } catch (err) {
+      setRepoError(err instanceof Error ? err.message : "Failed to remove repository");
+    } finally {
+      setRepoBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (detailLoading || !detail || highlightedCommentId === null) return;
@@ -348,6 +464,231 @@ export function ActionItemsPage({
           }
           message={error}
         />
+      )}
+
+      {/* Repository Sub-Tabs */}
+      {(trackedRepos.length > 0 || configured) && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div
+              role="tablist"
+              aria-label="Tracked GitHub repositories"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {trackedRepos.map((t) => {
+                const isActive =
+                  activeRepoSlug === null ? t.is_default : activeRepoSlug === t.slug;
+                return (
+                  <button
+                    key={t.slug}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => onSelectRepo?.(t.is_default ? null : t.slug)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                      isActive
+                        ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-100"
+                        : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                    }`}
+                  >
+                    {t.is_private && (
+                      <Lock className="h-3 w-3 text-slate-400" aria-label="Private repository" />
+                    )}
+                    <span>{t.label}</span>
+                    {t.open_count !== null && (
+                      <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                        {t.open_count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setManageOpen((v) => !v);
+                setRepoError(null);
+                setConfirmRemoveSlug(null);
+              }}
+              aria-expanded={manageOpen}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
+            >
+              {manageOpen ? (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  Close
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Repo
+                </>
+              )}
+            </button>
+          </div>
+
+          {manageOpen && (
+            <section
+              aria-label="Manage tracked repositories"
+              className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs"
+            >
+              <form onSubmit={handleAddSubmit} className="flex flex-wrap items-end gap-2">
+                <label className="flex min-w-[200px] flex-1 flex-col gap-1">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    GitHub Repository (owner/repo)
+                  </span>
+                  <input
+                    type="text"
+                    value={newRepoName}
+                    onChange={(e) => setNewRepoName(e.target.value)}
+                    placeholder="owner/repo"
+                    aria-label="Repository full name"
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
+                  />
+                </label>
+
+                <label className="flex w-44 flex-col gap-1">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Tab Label (optional)
+                  </span>
+                  <input
+                    type="text"
+                    value={newRepoLabel}
+                    onChange={(e) => setNewRepoLabel(e.target.value)}
+                    placeholder="My Project"
+                    aria-label="Repository tab label"
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={repoBusy || !newRepoName.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </form>
+
+              {repoError && (
+                <p className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                  {repoError}
+                </p>
+              )}
+
+              {/* Quick-pick from accessible repos */}
+              <div className="space-y-2 border-t border-slate-800 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Quick-add from GitHub token
+                  </span>
+                  <input
+                    type="search"
+                    value={availableFilter}
+                    onChange={(e) => setAvailableFilter(e.target.value)}
+                    placeholder="Filter available repos..."
+                    aria-label="Filter available repositories"
+                    className="w-56 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                {availableLoading ? (
+                  <p className="text-[11px] text-slate-500">Loading accessible repositories...</p>
+                ) : filteredAvailable.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">No additional repositories found.</p>
+                ) : (
+                  <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+                    {filteredAvailable.map((cand) => (
+                      <button
+                        key={cand.full_name}
+                        type="button"
+                        disabled={repoBusy}
+                        onClick={() => handleAddRepo(cand.full_name)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 font-mono text-[11px] text-slate-200 transition hover:border-indigo-500/50 hover:bg-indigo-500/10 disabled:opacity-50"
+                      >
+                        <Plus className="h-3 w-3 text-indigo-400" />
+                        <span>{cand.full_name}</span>
+                        {cand.private && <Lock className="h-2.5 w-2.5 text-slate-400" />}
+                        <span className="text-[10px] text-slate-500">
+                          {cand.open_issues_count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Currently tracked repos */}
+              {trackedRepos.length > 0 && (
+                <div className="space-y-2 border-t border-slate-800 pt-3">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Currently tracked ({trackedRepos.length})
+                  </span>
+                  <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
+                    {trackedRepos.map((t) => (
+                      <div
+                        key={t.slug}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-100">{t.label}</span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {t.full_name}
+                          </span>
+                          {t.is_private !== null && (
+                            <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
+                              {t.is_private ? "Private" : "Public"}
+                            </span>
+                          )}
+                          {t.is_default && (
+                            <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-200">
+                              Default
+                            </span>
+                          )}
+                        </div>
+
+                        {confirmRemoveSlug === t.slug ? (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-amber-200">Remove tab?</span>
+                            <button
+                              type="button"
+                              disabled={repoBusy}
+                              onClick={() => handleRemoveRepo(t.slug)}
+                              className="rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveSlug(null)}
+                              className="rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={trackedRepos.length <= 1 || repoBusy}
+                            onClick={() => setConfirmRemoveSlug(t.slug)}
+                            aria-label={`Remove ${t.full_name}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       )}
 
       {/* GitHub-style list container */}

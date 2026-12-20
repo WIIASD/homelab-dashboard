@@ -121,6 +121,7 @@ class Settings:
     github_token: str | None = None
     github_api_url: str = "https://api.github.com"
     github_issues_repo: str | None = None
+    github_issues_repos: tuple[str, ...] = ()
 
     proxmox_url: str | None = None
     proxmox_token_id: str | None = None
@@ -160,7 +161,9 @@ class Settings:
 
     @property
     def github_configured(self) -> bool:
-        return bool(self.github_token) and bool(self.github_issues_repo)
+        return bool(self.github_token) and bool(
+            self.github_issues_repo or self.github_issues_repos
+        )
 
     @property
     def proxmox_configured(self) -> bool:
@@ -253,6 +256,21 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         _first_value(github_sources, ("GITHUB_API_URL",)) or "https://api.github.com"
     ).rstrip("/")
     github_issues_repo = _first_value(github_sources, ("GITHUB_ISSUES_REPO",))
+    repos_raw = _first_value(github_sources, ("GITHUB_ISSUES_REPOS",)) or ""
+    combined_repos: list[str] = []
+    seen_repos: set[str] = set()
+    for candidate in ([github_issues_repo] if github_issues_repo else []) + [
+        part.strip() for part in repos_raw.split(",")
+    ]:
+        if not candidate:
+            continue
+        key = candidate.lower()
+        if key not in seen_repos:
+            seen_repos.add(key)
+            combined_repos.append(candidate)
+    if not github_issues_repo and combined_repos:
+        github_issues_repo = combined_repos[0]
+    github_issues_repos = tuple(combined_repos)
 
     proxmox_url = normalize_proxmox_base_url(
         _first_value(proxmox_sources, ("PROXMOX_HOST", "PROXMOX_URL", "PROXMOX_BASE_URL"))
@@ -331,6 +349,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         github_token=github_token,
         github_api_url=github_api_url,
         github_issues_repo=github_issues_repo,
+        github_issues_repos=github_issues_repos,
         proxmox_url=proxmox_url,
         proxmox_token_id=proxmox_token_id,
         proxmox_token_secret=proxmox_token_secret,

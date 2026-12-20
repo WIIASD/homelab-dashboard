@@ -141,6 +141,7 @@ class ActionItemDetailResponse(BaseModel):
     item: ActionItem
     comments: list[IssueComment] = Field(default_factory=list)
     repo: str | None = None
+    repo_slug: str | None = None
     repo_url: str | None = None
 
 
@@ -148,8 +149,44 @@ class ActionItemListResponse(BaseModel):
     items: list[ActionItem]
     configured: bool
     repo: str | None = None
+    repo_slug: str | None = None
     repo_url: str | None = None
     error: str | None = None
+
+
+class TrackedIssueRepo(BaseModel):
+    slug: str
+    full_name: str
+    label: str
+    is_default: bool = False
+    sort_order: int = 0
+    created_at: str
+
+
+class TrackedIssueRepoStatus(TrackedIssueRepo):
+    repo_url: str
+    is_private: bool | None = None
+    open_count: int | None = None
+    error: str | None = None
+
+
+class TrackedRepoListResponse(BaseModel):
+    items: list[TrackedIssueRepoStatus]
+    configured: bool
+    error: str | None = None
+
+
+class AddTrackedRepoRequest(BaseModel):
+    full_name: str = Field(..., min_length=3, max_length=200)
+    label: str | None = Field(default=None, max_length=80)
+
+
+class AvailableGitHubRepo(BaseModel):
+    full_name: str
+    name: str
+    private: bool = False
+    open_issues_count: int = 0
+    already_tracked: bool = False
 
 
 class CreateActionItemRequest(BaseModel):

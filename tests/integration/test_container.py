@@ -236,6 +236,53 @@ def make_github_handler(state: MockState):
             return json.loads(raw.decode("utf-8"))
 
         def do_GET(self) -> None:
+            if self.path == "/repos/test/ops":
+                self._send_json(
+                    200, {"full_name": "test/ops", "private": True, "open_issues_count": 1}
+                )
+                return
+            if self.path == "/repos/test/app":
+                self._send_json(
+                    200, {"full_name": "test/app", "private": False, "open_issues_count": 1}
+                )
+                return
+            if self.path.startswith("/repos/test/app/issues"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "number": 1,
+                            "title": "Mock app feature",
+                            "body": "",
+                            "state": "open",
+                            "html_url": "https://github.com/test/app/issues/1",
+                            "labels": [],
+                            "comments": 0,
+                            "created_at": "2026-01-01T00:00:00Z",
+                            "updated_at": "2026-01-02T00:00:00Z",
+                        }
+                    ],
+                )
+                return
+            if self.path.startswith("/user/repos"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "full_name": "test/ops",
+                            "name": "ops",
+                            "private": True,
+                            "open_issues_count": 1,
+                        },
+                        {
+                            "full_name": "test/app",
+                            "name": "app",
+                            "private": False,
+                            "open_issues_count": 1,
+                        },
+                    ],
+                )
+                return
             if self.path == "/repos/test/ops/issues/1":
                 self._send_json(
                     200,
@@ -868,7 +915,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
         assert resp.status == 200
         assert '<div id="root"></div>' in html
 
-    for spa_path in ("/actions/1", "/proxies", "/containers/stacks/1"):
+    for spa_path in ("/actions/1", "/actions/app/1", "/proxies", "/containers/stacks/1"):
         with urllib.request.urlopen(f"{base_url}{spa_path}", timeout=5) as resp:
             ctype = resp.headers.get("Content-Type", "")
             body = resp.read().decode("utf-8")
@@ -983,6 +1030,22 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert detail["item"]["author"] == "tester"
     assert len(detail["comments"]) == 1
     assert detail["comments"][0]["author"] == "reviewer"
+
+    # Multi-repo tracked Action Items
+    code, trepos = http_json(f"{base_url}/api/issues/repos")
+    assert code == 200
+    assert len(trepos["items"]) == 1 and trepos["items"][0]["full_name"] == "test/ops"
+
+    code, added_repo = http_json(
+        f"{base_url}/api/issues/repos", method="POST", payload={"full_name": "test/app"}
+    )
+    assert code == 201 and added_repo["slug"] == "app"
+
+    code, app_issues = http_json(f"{base_url}/api/issues?repo=app")
+    assert code == 200 and app_issues["items"][0]["title"] == "Mock app feature"
+
+    code, del_repo = http_json(f"{base_url}/api/issues/repos/app", method="DELETE")
+    assert code == 200 and del_repo["deleted"] is True
 
     # Proxmox overview & details
     code, pve = http_json(f"{base_url}/api/proxmox/overview")

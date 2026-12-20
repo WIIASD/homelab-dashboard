@@ -131,6 +131,7 @@ export interface ActionItemDetailResponse {
   item: ActionItem;
   comments: IssueComment[];
   repo: string | null;
+  repo_slug?: string | null;
   repo_url: string | null;
 }
 
@@ -138,8 +139,36 @@ export interface ActionItemListResponse {
   items: ActionItem[];
   configured: boolean;
   repo: string | null;
+  repo_slug?: string | null;
   repo_url: string | null;
   error: string | null;
+}
+
+export interface TrackedIssueRepoStatus {
+  slug: string;
+  full_name: string;
+  label: string;
+  is_default: boolean;
+  sort_order: number;
+  created_at: string;
+  repo_url: string;
+  is_private: boolean | null;
+  open_count: number | null;
+  error: string | null;
+}
+
+export interface TrackedRepoListResponse {
+  items: TrackedIssueRepoStatus[];
+  configured: boolean;
+  error: string | null;
+}
+
+export interface AvailableGitHubRepo {
+  full_name: string;
+  name: string;
+  private: boolean;
+  open_issues_count: number;
+  already_tracked: boolean;
 }
 
 export interface ProxmoxNode {

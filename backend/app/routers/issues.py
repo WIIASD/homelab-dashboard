@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -8,13 +10,77 @@ from app.models import (
     ActionItem,
     ActionItemDetailResponse,
     ActionItemListResponse,
+    AddTrackedRepoRequest,
+    AvailableGitHubRepo,
     CreateActionItemRequest,
     IssueLabel,
+    TrackedIssueRepo,
+    TrackedIssueRepoStatus,
+    TrackedRepoListResponse,
     UpdateActionItemRequest,
 )
 from app.services.github_client import GitHubClientError
 
 router = APIRouter(prefix="/issues", tags=["issues"])
+
+_FULL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _resolve_target_repo(request: Request, repo_ref: str | None) -> tuple[str | None, str | None]:
+    settings = request.app.state.settings
+    store = request.app.state.metadata_store
+    if repo_ref and repo_ref.strip():
+        entry = store.get_tracked_repo(repo_ref.strip())
+        if entry is not None:
+            return entry.full_name, entry.slug
+        if _FULL_NAME_RE.match(repo_ref.strip()):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Repository '{repo_ref.strip()}' is not tracked",
+            )
+        raise HTTPException(
+            status_code=404,
+            detail=f"Tracked repository '{repo_ref.strip()}' not found",
+        )
+    default_entry = store.get_default_tracked_repo()
+    if default_entry is not None:
+        return default_entry.full_name, default_entry.slug
+    return settings.github_issues_repo, None
+
+
+async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssueRepoStatus:
+    settings = request.app.state.settings
+    github_client = request.app.state.github_client
+    repo_url = github_client.repo_url_for(entry.full_name) or f"https://github.com/{entry.full_name}"
+    if not settings.github_token:
+        return TrackedIssueRepoStatus(
+            **entry.model_dump(),
+            repo_url=repo_url,
+            is_private=None,
+            open_count=None,
+            error="GitHub token is not configured.",
+        )
+
+    is_private: bool | None = None
+    open_count: int | None = None
+    error: str | None = None
+    try:
+        info, open_items = await asyncio.gather(
+            github_client.get_repo_info(entry.full_name),
+            github_client.list_issues(state="open", repo=entry.full_name),
+        )
+        is_private = bool(info.get("private")) if "private" in info else None
+        open_count = len(open_items)
+    except GitHubClientError as exc:
+        error = str(exc)
+
+    return TrackedIssueRepoStatus(
+        **entry.model_dump(),
+        repo_url=repo_url,
+        is_private=is_private,
+        open_count=open_count,
+        error=error,
+    )
 
 
 @router.get("", response_model=ActionItemListResponse)
@@ -23,77 +89,196 @@ async def list_issues(
     state: Literal["open", "closed", "all"] = Query(default="open"),
     label: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    repo: str | None = Query(default=None),
 ) -> ActionItemListResponse:
     settings = request.app.state.settings
     github_client = request.app.state.github_client
+    target_repo, repo_slug = _resolve_target_repo(request, repo)
+    repo_url = github_client.repo_url_for(target_repo)
 
-    if not settings.github_configured:
+    if not settings.github_token or not target_repo:
         return ActionItemListResponse(
             items=[],
             configured=False,
-            repo=settings.github_issues_repo,
-            repo_url=github_client.repo_url,
+            repo=target_repo,
+            repo_slug=repo_slug,
+            repo_url=repo_url,
             error="GitHub Issues integration is not configured. "
-            "Set GITHUB_TOKEN and GITHUB_ISSUES_REPO.",
+            "Set GITHUB_TOKEN and GITHUB_ISSUES_REPOS (or GITHUB_ISSUES_REPO).",
         )
 
     try:
-        items = await github_client.list_issues(state=state, label=label or None, query=q)
+        items = await github_client.list_issues(
+            state=state, label=label or None, query=q, repo=target_repo
+        )
     except GitHubClientError as exc:
         return ActionItemListResponse(
             items=[],
             configured=True,
-            repo=settings.github_issues_repo,
-            repo_url=github_client.repo_url,
+            repo=target_repo,
+            repo_slug=repo_slug,
+            repo_url=repo_url,
             error=str(exc),
         )
 
     return ActionItemListResponse(
         items=items,
         configured=True,
-        repo=settings.github_issues_repo,
-        repo_url=github_client.repo_url,
+        repo=target_repo,
+        repo_slug=repo_slug,
+        repo_url=repo_url,
         error=None,
     )
 
 
 @router.get("/labels", response_model=list[IssueLabel])
-async def list_labels(request: Request) -> list[IssueLabel]:
+async def list_labels(
+    request: Request,
+    repo: str | None = Query(default=None),
+) -> list[IssueLabel]:
     settings = request.app.state.settings
     github_client = request.app.state.github_client
-    if not settings.github_configured:
+    target_repo, _ = _resolve_target_repo(request, repo)
+    if not settings.github_token or not target_repo:
         return []
     try:
-        return await github_client.list_labels()
+        return await github_client.list_labels(repo=target_repo)
     except GitHubClientError:
         return []
 
 
-@router.get("/{number}", response_model=ActionItemDetailResponse)
-async def get_issue_detail(number: int, request: Request) -> ActionItemDetailResponse:
+@router.get("/repos", response_model=TrackedRepoListResponse)
+async def list_tracked_repos(request: Request) -> TrackedRepoListResponse:
+    settings = request.app.state.settings
+    store = request.app.state.metadata_store
+    entries = store.list_tracked_repos()
+    if not settings.github_token:
+        return TrackedRepoListResponse(
+            items=[
+                TrackedIssueRepoStatus(
+                    **e.model_dump(),
+                    repo_url=f"https://github.com/{e.full_name}",
+                )
+                for e in entries
+            ],
+            configured=False,
+            error="GitHub token is not configured.",
+        )
+
+    enriched = await asyncio.gather(*[_enrich_repo(request, e) for e in entries])
+    return TrackedRepoListResponse(items=list(enriched), configured=True, error=None)
+
+
+@router.get("/repos/available", response_model=list[AvailableGitHubRepo])
+async def list_available_repos(request: Request) -> list[AvailableGitHubRepo]:
     settings = request.app.state.settings
     github_client = request.app.state.github_client
+    store = request.app.state.metadata_store
+    if not settings.github_token:
+        raise HTTPException(status_code=503, detail="GitHub token is not configured.")
     try:
-        item, comments = await github_client.get_issue_detail(number)
+        raw_repos = await github_client.list_accessible_repos()
+    except GitHubClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    tracked_lower = {r.full_name.lower() for r in store.list_tracked_repos()}
+    return [
+        AvailableGitHubRepo(
+            full_name=str(r["full_name"]),
+            name=str(r.get("name") or str(r["full_name"]).split("/", 1)[-1]),
+            private=bool(r.get("private")),
+            open_issues_count=int(r.get("open_issues_count") or 0),
+            already_tracked=str(r["full_name"]).lower() in tracked_lower,
+        )
+        for r in raw_repos
+    ]
+
+
+@router.post("/repos", response_model=TrackedIssueRepoStatus, status_code=status.HTTP_201_CREATED)
+async def add_tracked_repo(
+    payload: AddTrackedRepoRequest,
+    request: Request,
+) -> TrackedIssueRepoStatus:
+    github_client = request.app.state.github_client
+    store = request.app.state.metadata_store
+    candidate = payload.full_name.strip()
+    if not _FULL_NAME_RE.match(candidate):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid repository name; expected 'owner/repo'.",
+        )
+
+    if store.get_tracked_repo(candidate) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Repository '{candidate}' is already tracked.",
+        )
+
+    try:
+        info = await github_client.get_repo_info(candidate)
+    except GitHubClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    canonical_name = str(info.get("full_name") or candidate)
+    if store.get_tracked_repo(canonical_name) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Repository '{canonical_name}' is already tracked.",
+        )
+
+    try:
+        entry = store.add_tracked_repo(canonical_name, label=payload.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return await _enrich_repo(request, entry)
+
+
+@router.delete("/repos/{slug}")
+async def remove_tracked_repo(slug: str, request: Request) -> dict[str, object]:
+    store = request.app.state.metadata_store
+    removed = store.remove_tracked_repo(slug)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Tracked repository '{slug}' not found.")
+    return {"slug": slug, "deleted": True}
+
+
+@router.get("/{number}", response_model=ActionItemDetailResponse)
+async def get_issue_detail(
+    number: int,
+    request: Request,
+    repo: str | None = Query(default=None),
+) -> ActionItemDetailResponse:
+    github_client = request.app.state.github_client
+    target_repo, repo_slug = _resolve_target_repo(request, repo)
+    try:
+        item, comments = await github_client.get_issue_detail(number, repo=target_repo)
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     return ActionItemDetailResponse(
         item=item,
         comments=comments,
-        repo=settings.github_issues_repo,
-        repo_url=github_client.repo_url,
+        repo=target_repo,
+        repo_slug=repo_slug,
+        repo_url=github_client.repo_url_for(target_repo),
     )
 
 
 @router.post("", response_model=ActionItem, status_code=status.HTTP_201_CREATED)
-async def create_issue(payload: CreateActionItemRequest, request: Request) -> ActionItem:
+async def create_issue(
+    payload: CreateActionItemRequest,
+    request: Request,
+    repo: str | None = Query(default=None),
+) -> ActionItem:
     github_client = request.app.state.github_client
+    target_repo, _ = _resolve_target_repo(request, repo)
     try:
         return await github_client.create_issue(
             title=payload.title,
             body=payload.body,
             labels=payload.labels,
+            repo=target_repo,
         )
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -104,8 +289,10 @@ async def update_issue(
     number: int,
     payload: UpdateActionItemRequest,
     request: Request,
+    repo: str | None = Query(default=None),
 ) -> ActionItem:
     github_client = request.app.state.github_client
+    target_repo, _ = _resolve_target_repo(request, repo)
     try:
         return await github_client.update_issue(
             number=number,
@@ -113,6 +300,7 @@ async def update_issue(
             title=payload.title,
             body=payload.body,
             labels=payload.labels,
+            repo=target_repo,
         )
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
