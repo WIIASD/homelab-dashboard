@@ -1264,6 +1264,14 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert code == 200
     assert wt_upd["status"] == "ok"
 
+    code, sec = http_json(f"{base_url}/api/security/overview")
+    assert code == 200
+    assert "posture" in sec and sec["posture"]["scored_total"] >= 1
+    assert "remediation" in sec
+    assert "checks" in sec and len(sec["checks"]) >= 1
+    assert sec["proxy_summary"]["configured"] is True
+    assert sec["proxy_summary"]["total_enabled"] >= 1
+
 
 def main() -> None:
     state = MockState()

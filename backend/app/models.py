@@ -712,3 +712,89 @@ class AuthStatusResponse(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=128)
     password: str = Field(..., min_length=1, max_length=512)
+
+
+SecuritySeverity = Literal["P0", "P1", "P2", "P3", "other"]
+SecurityCheckStatus = Literal["pass", "warn", "fail", "info"]
+
+
+class SecurityCheck(BaseModel):
+    id: str
+    category: Literal["dashboard", "proxies", "storage", "containers"]
+    title: str
+    status: SecurityCheckStatus
+    summary: str
+    detail: str | None = None
+    affected_items: list[str] = Field(default_factory=list)
+    action_path: str | None = None
+    action_label: str | None = None
+
+
+class SecurityTierProgress(BaseModel):
+    tier: SecuritySeverity
+    label: str
+    total: int = 0
+    open: int = 0
+    closed: int = 0
+    percent: float = 0.0
+
+
+class SecurityActionItem(BaseModel):
+    number: int
+    title: str
+    state: Literal["open", "closed"]
+    severity: SecuritySeverity
+    repo: str
+    repo_slug: str
+    repo_label: str
+    is_default_repo: bool = False
+    dashboard_path: str
+    html_url: str
+    labels: list[IssueLabel] = Field(default_factory=list)
+    comments: int = 0
+    checklist_done: int = 0
+    checklist_total: int = 0
+    created_at: str
+    updated_at: str
+
+
+class SecurityRemediationSummary(BaseModel):
+    total: int = 0
+    open: int = 0
+    closed: int = 0
+    percent: float = 0.0
+    checklist_done: int = 0
+    checklist_total: int = 0
+    checklist_percent: float = 0.0
+    tiers: list[SecurityTierProgress] = Field(default_factory=list)
+
+
+class SecurityPostureSummary(BaseModel):
+    passed: int = 0
+    warn: int = 0
+    fail: int = 0
+    info: int = 0
+    scored_total: int = 0
+    percent: float = 0.0
+
+
+class ProxySecuritySummary(BaseModel):
+    configured: bool = False
+    total_enabled: int = 0
+    ssl_enabled: int = 0
+    ssl_forced: int = 0
+    hsts_enabled: int = 0
+    block_exploits: int = 0
+    with_access_list: int = 0
+    expiring_soon: int = 0
+
+
+class SecurityOverviewResponse(BaseModel):
+    posture: SecurityPostureSummary
+    remediation: SecurityRemediationSummary
+    proxy_summary: ProxySecuritySummary
+    checks: list[SecurityCheck] = Field(default_factory=list)
+    issues: list[SecurityActionItem] = Field(default_factory=list)
+    github_configured: bool = False
+    errors: list[str] = Field(default_factory=list)
+    fetched_at: str

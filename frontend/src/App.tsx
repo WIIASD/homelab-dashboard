@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Box, CheckSquare, Cpu, ExternalLink, Globe, LogOut, RefreshCw, Server, Star } from "lucide-react";
+import {
+  Box,
+  CheckSquare,
+  Cpu,
+  ExternalLink,
+  Globe,
+  LogOut,
+  RefreshCw,
+  Server,
+  Shield,
+  Star,
+} from "lucide-react";
 import {
   fetchAuthStatus,
   fetchContainerStatsAll,
@@ -10,6 +21,7 @@ import {
   fetchPortainerStacks,
   fetchProxmoxOverview,
   fetchProxies,
+  fetchSecurityOverview,
   fetchTrackedIssueRepos,
   fetchWatchtowerStatus,
   logout,
@@ -22,6 +34,7 @@ import { PortainerContainersPage } from "./components/PortainerContainersPage";
 import { ProxmoxSelection, ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
 import { ProxyDirectory } from "./components/ProxyDirectory";
 import { SearchBar } from "./components/SearchBar";
+import { SecurityPage } from "./components/SecurityPage";
 import { normalizeLegacyHash, parseRoute, type RouteState } from "./routes";
 import type {
   ActionItem,
@@ -36,6 +49,7 @@ import type {
   ProxmoxNode,
   ProxyHost,
   ProxyMetadataUpdate,
+  SecurityOverviewResponse,
   StackSummaryCounts,
   TrackedIssueRepoStatus,
   WatchtowerStatusResponse,
@@ -134,6 +148,10 @@ export function App() {
 
   const [watchtower, setWatchtower] = useState<WatchtowerStatusResponse | null>(null);
   const [watchtowerLoading, setWatchtowerLoading] = useState(true);
+
+  const [securityOverview, setSecurityOverview] = useState<SecurityOverviewResponse | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(true);
+  const [securityError, setSecurityError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
@@ -315,6 +333,18 @@ export function App() {
     }
   }, []);
 
+  const loadSecurity = useCallback(async (refresh = false) => {
+    try {
+      const data = await fetchSecurityOverview(refresh);
+      setSecurityOverview(data);
+      setSecurityError(null);
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : "Failed to load security overview");
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, []);
+
   const isReady = !authLoading && Boolean(authStatus && (!authStatus.auth_enabled || authStatus.authenticated));
 
   useEffect(() => {
@@ -358,6 +388,7 @@ export function App() {
     loadContainers();
     loadStacks();
     loadWatchtower();
+    loadSecurity(false);
   }, [
     isReady,
     loadTrackedRepos,
@@ -366,6 +397,7 @@ export function App() {
     loadContainers,
     loadStacks,
     loadWatchtower,
+    loadSecurity,
   ]);
 
   useEffect(() => {
@@ -410,6 +442,7 @@ export function App() {
       loadContainers(),
       loadStacks(),
       loadWatchtower(),
+      loadSecurity(true),
       fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
     ]);
     setRefreshing(false);
@@ -451,6 +484,13 @@ export function App() {
 
   const pinnedProxies = useMemo(() => proxies.filter((p) => p.pinned), [proxies]);
   const primaryNode = pveNodes[0];
+  const securityP0Open = useMemo(
+    () =>
+      securityOverview?.remediation.tiers.find((t) => t.tier === "P0")?.open ?? 0,
+    [securityOverview],
+  );
+  const securityOpen = securityOverview?.remediation.open ?? 0;
+  const securityTotal = securityOverview?.remediation.total ?? 0;
 
   if (authLoading) {
     return (
@@ -617,6 +657,36 @@ export function App() {
               </span>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => navigate("/security")}
+            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+              route.tab === "security"
+                ? "border-indigo-500 text-indigo-200"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Shield className="h-3.5 w-3.5" />
+            Security
+            {securityTotal > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                  securityP0Open > 0
+                    ? "bg-rose-500/20 text-rose-300"
+                    : securityOpen === 0
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                {securityP0Open > 0
+                  ? `${securityP0Open} P0`
+                  : securityOpen === 0
+                    ? "✓"
+                    : securityOpen}
+              </span>
+            )}
+          </button>
         </nav>
       </header>
 
@@ -767,6 +837,21 @@ export function App() {
                 loadWatchtower(),
                 loadContainerStats(true),
               ]);
+              setRefreshing(false);
+            }}
+          />
+        )}
+
+        {route.tab === "security" && (
+          <SecurityPage
+            data={securityOverview}
+            loading={securityLoading}
+            error={securityError}
+            refreshing={refreshing}
+            onNavigate={navigate}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await loadSecurity(true);
               setRefreshing(false);
             }}
           />

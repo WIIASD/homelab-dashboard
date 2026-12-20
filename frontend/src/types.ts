@@ -654,3 +654,88 @@ export interface WatchtowerTriggerResponse {
   metrics: WatchtowerMetrics | null;
   triggered_at: string;
 }
+
+export type SecuritySeverity = "P0" | "P1" | "P2" | "P3" | "other";
+export type SecurityCheckStatus = "pass" | "warn" | "fail" | "info";
+
+export interface SecurityCheck {
+  id: string;
+  category: "dashboard" | "proxies" | "storage" | "containers";
+  title: string;
+  status: SecurityCheckStatus;
+  summary: string;
+  detail: string | null;
+  affected_items: string[];
+  action_path: string | null;
+  action_label: string | null;
+}
+
+export interface SecurityTierProgress {
+  tier: SecuritySeverity;
+  label: string;
+  total: number;
+  open: number;
+  closed: number;
+  percent: number;
+}
+
+export interface SecurityActionItem {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+  severity: SecuritySeverity;
+  repo: string;
+  repo_slug: string;
+  repo_label: string;
+  is_default_repo: boolean;
+  dashboard_path: string;
+  html_url: string;
+  labels: IssueLabel[];
+  comments: number;
+  checklist_done: number;
+  checklist_total: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SecurityRemediationSummary {
+  total: number;
+  open: number;
+  closed: number;
+  percent: number;
+  checklist_done: number;
+  checklist_total: number;
+  checklist_percent: number;
+  tiers: SecurityTierProgress[];
+}
+
+export interface SecurityPostureSummary {
+  passed: number;
+  warn: number;
+  fail: number;
+  info: number;
+  scored_total: number;
+  percent: number;
+}
+
+export interface ProxySecuritySummary {
+  configured: boolean;
+  total_enabled: number;
+  ssl_enabled: number;
+  ssl_forced: number;
+  hsts_enabled: number;
+  block_exploits: number;
+  with_access_list: number;
+  expiring_soon: number;
+}
+
+export interface SecurityOverviewResponse {
+  posture: SecurityPostureSummary;
+  remediation: SecurityRemediationSummary;
+  proxy_summary: ProxySecuritySummary;
+  checks: SecurityCheck[];
+  issues: SecurityActionItem[];
+  github_configured: boolean;
+  errors: string[];
+  fetched_at: string;
+}
