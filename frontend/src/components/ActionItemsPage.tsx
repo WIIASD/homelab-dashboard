@@ -37,7 +37,7 @@ interface ActionItemsPageProps {
   repoUrl: string | null;
   error: string | null;
   stateFilter: "open" | "closed";
-  selectedLabel: string | null;
+  selectedLabels: string[];
   issueQuery: string;
   selectedIssueNumber: number | null;
   highlightedCommentId?: number | null;
@@ -47,7 +47,7 @@ interface ActionItemsPageProps {
   onSelectRepo?: (slug: string | null) => void;
   onReposChanged?: (nextSlug?: string | null) => void | Promise<void>;
   onStateFilterChange: (state: "open" | "closed") => void;
-  onLabelFilterChange: (label: string | null) => void;
+  onLabelsFilterChange: (labels: string[]) => void;
   onIssueQueryChange: (q: string) => void;
   onSelectIssue: (number: number | null) => void;
   onRefresh: () => void;
@@ -81,7 +81,7 @@ export function ActionItemsPage({
   repoUrl,
   error,
   stateFilter,
-  selectedLabel,
+  selectedLabels,
   issueQuery,
   selectedIssueNumber,
   highlightedCommentId = null,
@@ -91,7 +91,7 @@ export function ActionItemsPage({
   onSelectRepo,
   onReposChanged,
   onStateFilterChange,
-  onLabelFilterChange,
+  onLabelsFilterChange,
   onIssueQueryChange,
   onSelectIssue,
   onRefresh,
@@ -732,21 +732,47 @@ export function ActionItemsPage({
 
         {/* Label filters */}
         {labels.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 border-b border-slate-800/80 bg-slate-950/40 px-4 py-2.5">
-            {labels.map((lbl) => (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 bg-slate-950/40 px-4 py-2.5">
+            {labels.map((lbl) => {
+              const isSelected = selectedLabels.includes(lbl.name);
+              return (
+                <button
+                  key={lbl.name}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() =>
+                    onLabelsFilterChange(
+                      isSelected
+                        ? selectedLabels.filter((name) => name !== lbl.name)
+                        : [...selectedLabels, lbl.name],
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                    isSelected
+                      ? "border-indigo-400/70 bg-indigo-500/25 text-indigo-100"
+                      : "border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: `#${lbl.color}` }}
+                    aria-hidden="true"
+                  />
+                  {lbl.name}
+                </button>
+              );
+            })}
+            {selectedLabels.length > 0 && (
               <button
-                key={lbl.name}
                 type="button"
-                onClick={() => onLabelFilterChange(selectedLabel === lbl.name ? null : lbl.name)}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                  selectedLabel === lbl.name
-                    ? "border-indigo-400/70 bg-indigo-500/20 text-indigo-100"
-                    : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-200"
-                }`}
+                aria-label="Clear label filters"
+                onClick={() => onLabelsFilterChange([])}
+                className="ml-1 inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
               >
-                {lbl.name}
+                <X className="h-3 w-3" />
+                Clear ({selectedLabels.length})
               </button>
-            ))}
+            )}
           </div>
         )}
 
@@ -758,10 +784,24 @@ export function ActionItemsPage({
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="px-6 py-12 text-center">
+          <div className="space-y-2.5 px-6 py-12 text-center">
             <p className="text-sm font-medium text-slate-300">
-              {error ? "Waiting for GitHub connection" : `No ${stateFilter} action items`}
+              {error
+                ? "Waiting for GitHub connection"
+                : selectedLabels.length > 0
+                  ? `No ${stateFilter} action items match all selected labels`
+                  : `No ${stateFilter} action items`}
             </p>
+            {!error && selectedLabels.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onLabelsFilterChange([])}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+                Clear label filters
+              </button>
+            )}
           </div>
         ) : (
           <ul className="divide-y divide-slate-800/80">

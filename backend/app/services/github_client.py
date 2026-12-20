@@ -27,6 +27,32 @@ def _normalize_label(raw: dict[str, Any]) -> IssueLabel:
     )
 
 
+def _normalize_label_filters(
+    label: str | None = None,
+    labels: list[str] | str | None = None,
+) -> list[str]:
+    candidates: list[str] = []
+    if label:
+        candidates.append(label)
+    if isinstance(labels, str):
+        candidates.append(labels)
+    elif labels:
+        candidates.extend(labels)
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        for part in str(raw).split(","):
+            name = part.strip()
+            if not name:
+                continue
+            key = name.lower()
+            if key not in seen:
+                seen.add(key)
+                result.append(name)
+    return result
+
+
 def _normalize_issue(raw: dict[str, Any]) -> ActionItem:
     labels = [
         _normalize_label(lbl)
@@ -127,6 +153,7 @@ class GitHubIssuesClient:
         self,
         state: str = "open",
         label: str | None = None,
+        labels: list[str] | str | None = None,
         query: str | None = None,
         repo: str | None = None,
     ) -> list[ActionItem]:
@@ -137,8 +164,9 @@ class GitHubIssuesClient:
             "sort": "updated",
             "direction": "desc",
         }
-        if label:
-            params["labels"] = label
+        normalized_labels = _normalize_label_filters(label=label, labels=labels)
+        if normalized_labels:
+            params["labels"] = ",".join(normalized_labels)
 
         async with self._build_client() as client:
             try:

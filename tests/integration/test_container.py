@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 
 def _docker_frame(stream_type: int, text: str) -> bytes:
@@ -38,7 +39,10 @@ class MockState:
                 "body": "Initial mock issue",
                 "state": "open",
                 "html_url": "https://github.com/test/ops/issues/1",
-                "labels": [{"name": "area:networking", "color": "1d76db"}],
+                "labels": [
+                    {"name": "area:networking", "color": "1d76db"},
+                    {"name": "priority:high", "color": "d73a4a"},
+                ],
                 "comments": 0,
                 "created_at": "2026-01-01T00:00:00Z",
                 "updated_at": "2026-01-01T00:00:00Z",
@@ -308,10 +312,21 @@ def make_github_handler(state: MockState):
                 )
                 return
             if self.path.startswith("/repos/test/ops/issues"):
+                qs = parse_qs(urlparse(self.path).query)
                 if "state=closed" in self.path:
                     filtered = [i for i in state.issues if i["state"] == "closed"]
                 else:
                     filtered = [i for i in state.issues if i["state"] == "open"]
+                raw_labels = qs.get("labels", [""])[0]
+                req_labels = {lbl.strip().lower() for lbl in raw_labels.split(",") if lbl.strip()}
+                if req_labels:
+                    filtered = [
+                        i
+                        for i in filtered
+                        if req_labels.issubset(
+                            {str(lbl.get("name", "")).lower() for lbl in i.get("labels", [])}
+                        )
+                    ]
                 self._send_json(200, filtered)
                 return
             if self.path.startswith("/repos/test/ops/labels"):
@@ -1058,6 +1073,22 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert issues["error"] is None
     assert len(issues["items"]) == 1
     assert issues["items"][0]["number"] == 1
+
+    # Multi-label AND filtering (repeated label= and comma-separated labels=)
+    code, multi_hit = http_json(
+        f"{base_url}/api/issues?state=open&label=area:networking&label=priority:high"
+    )
+    assert code == 200 and len(multi_hit["items"]) == 1 and multi_hit["items"][0]["number"] == 1
+
+    code, multi_csv = http_json(
+        f"{base_url}/api/issues?state=open&labels=area:networking,priority:high"
+    )
+    assert code == 200 and len(multi_csv["items"]) == 1 and multi_csv["items"][0]["number"] == 1
+
+    code, multi_miss = http_json(
+        f"{base_url}/api/issues?state=open&label=area:networking&label=nonexistent"
+    )
+    assert code == 200 and len(multi_miss["items"]) == 0
 
     code, created = http_json(
         f"{base_url}/api/issues",

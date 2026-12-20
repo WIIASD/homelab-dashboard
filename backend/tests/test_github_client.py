@@ -179,3 +179,24 @@ async def test_github_client_get_issue_detail_and_comments() -> None:
     with pytest.raises(GitHubClientError) as exc_info:
         await client.get_issue_detail(6)
     assert exc_info.value.status_code == 404
+
+
+async def test_github_client_multi_label_filter() -> None:
+    seen_labels: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen_labels.append(request.url.params.get("labels"))
+        return httpx.Response(200, json=[])
+
+    client = GitHubIssuesClient(
+        Settings(github_token="ghp_test", github_issues_repo="owner/ops"),
+        transport=httpx.MockTransport(handler),
+    )
+    await client.list_issues(labels=["area:storage", "priority:high", "area:storage"])
+    await client.list_issues(label="bug")
+    await client.list_issues(labels="area:docker, priority:low, Area:Docker")
+    assert seen_labels == [
+        "area:storage,priority:high",
+        "bug",
+        "area:docker,priority:low",
+    ]
