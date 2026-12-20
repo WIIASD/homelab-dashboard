@@ -21,12 +21,14 @@ import {
 import {
   fetchContainerInspect,
   fetchContainerLogs,
+  fetchContainerStats,
   performContainerAction,
   triggerWatchtowerUpdate,
 } from "../api";
 import type { ContainersView } from "../routes";
 import type {
   ContainerLogLine,
+  ContainerResourceStats,
   ContainerSummary,
   PortainerContainer,
   PortainerContainerInspectResponse,
@@ -38,6 +40,7 @@ import { PortainerStacksView } from "./PortainerStacksView";
 import { StatusBanner } from "./StatusBanner";
 
 type ContainerFilter = "all" | "running" | "attention" | "stopped";
+type ContainerSort = "status" | "cpu" | "memory" | "name";
 type StreamFilter = "all" | "stdout" | "stderr";
 type PanelTab = "logs" | "config";
 type PendingConfirm = { id: string; action: "stop" | "restart" } | null;
@@ -53,6 +56,10 @@ interface PortainerContainersPageProps {
   selectedStackId: number | null;
   watchtower?: WatchtowerStatusResponse | null;
   watchtowerLoading?: boolean;
+  containerStats?: Record<string, ContainerResourceStats>;
+  containerStatsLoading?: boolean;
+  containerStatsError?: string | null;
+  containerStatsTotals?: { cpuPercent: number; memoryUsedBytes: number } | null;
   webUrl: string | null;
   loading: boolean;
   configured: boolean;
@@ -62,10 +69,36 @@ interface PortainerContainersPageProps {
   onSelectSubTab: (view: ContainersView) => void;
   onSelectStack: (stackId: number | null) => void;
   onRefreshWatchtower?: () => void;
+  onRefreshStats?: () => void;
   onRefresh: () => void;
 }
 
 const SELF_PROTECTED = new Set(["homelab-dashboard", "portainer"]);
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  const decimals = unitIdx === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(decimals)} ${units[unitIdx]}`;
+}
+
+function cpuToneClass(cpuPercent: number): string {
+  if (cpuPercent >= 100) return "border-rose-500/45 bg-rose-500/15 text-rose-200";
+  if (cpuPercent >= 50) return "border-amber-500/45 bg-amber-500/15 text-amber-200";
+  return "border-sky-500/35 bg-sky-500/10 text-sky-200";
+}
+
+function ramToneClass(memoryPercent: number): string {
+  if (memoryPercent >= 90) return "border-rose-500/45 bg-rose-500/15 text-rose-200";
+  if (memoryPercent >= 75) return "border-amber-500/45 bg-amber-500/15 text-amber-200";
+  return "border-violet-500/35 bg-violet-500/10 text-violet-200";
+}
 
 function stateBadge(container: PortainerContainer) {
   if (container.needs_attention) {
@@ -94,6 +127,10 @@ export function PortainerContainersPage({
   selectedStackId,
   watchtower = null,
   watchtowerLoading = false,
+  containerStats = {},
+  containerStatsLoading = false,
+  containerStatsError = null,
+  containerStatsTotals = null,
   webUrl,
   loading,
   configured,
@@ -103,9 +140,11 @@ export function PortainerContainersPage({
   onSelectSubTab,
   onSelectStack,
   onRefreshWatchtower,
+  onRefreshStats,
   onRefresh,
 }: PortainerContainersPageProps) {
   const [filter, setFilter] = useState<ContainerFilter>("all");
+  const [sortBy, setSortBy] = useState<ContainerSort>("status");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<PortainerContainer | null>(null);
   const [panelTab, setPanelTab] = useState<PanelTab>("logs");
@@ -122,6 +161,9 @@ export function PortainerContainersPage({
   const [inspectData, setInspectData] = useState<PortainerContainerInspectResponse | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
+  const [selectedStats, setSelectedStats] = useState<ContainerResourceStats | null>(null);
+  const [selectedStatsLoading, setSelectedStatsLoading] = useState(false);
+  const [selectedStatsError, setSelectedStatsError] = useState<string | null>(null);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
   const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
@@ -175,7 +217,7 @@ export function PortainerContainersPage({
 
   const filteredContainers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return containers.filter((c) => {
+    const list = containers.filter((c) => {
       if (filter === "running" && c.state !== "running") return false;
       if (filter === "attention" && !c.needs_attention) return false;
       if (filter === "stopped" && (c.state === "running" || c.state === "restarting")) return false;
@@ -185,7 +227,21 @@ export function PortainerContainersPage({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [containers, filter, search]);
+    if (sortBy === "status") return list;
+    return [...list].sort((a, b) => {
+      if (sortBy === "name") return a.name.localeCompare(b.name);
+      const sa = containerStats[a.id];
+      const sb = containerStats[b.id];
+      if (!sa && !sb) return a.name.localeCompare(b.name);
+      if (!sa) return 1;
+      if (!sb) return -1;
+      const diff =
+        sortBy === "cpu"
+          ? sb.cpu_percent - sa.cpu_percent
+          : sb.memory_used_bytes - sa.memory_used_bytes;
+      return diff !== 0 ? diff : a.name.localeCompare(b.name);
+    });
+  }, [containers, filter, search, sortBy, containerStats]);
 
   const loadLogs = async (container: PortainerContainer, tailCount: number, showTs: boolean) => {
     setLogsLoading(true);
@@ -219,13 +275,38 @@ export function PortainerContainersPage({
     }
   };
 
+  const loadSelectedStats = async (container: PortainerContainer) => {
+    if (container.state !== "running") {
+      setSelectedStats(null);
+      setSelectedStatsError(null);
+      setSelectedStatsLoading(false);
+      return;
+    }
+    setSelectedStatsLoading(true);
+    setSelectedStatsError(null);
+    try {
+      const data = await fetchContainerStats(container.id);
+      setSelectedStats(data);
+    } catch (err) {
+      setSelectedStatsError(
+        err instanceof Error ? err.message : "Failed to load container resource stats",
+      );
+    } finally {
+      setSelectedStatsLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!selected) return;
     if (panelTab === "logs") {
       loadLogs(selected, tail, timestamps);
     } else {
+      setSelectedStats(containerStats[selected.id] ?? null);
       loadInspect(selected);
+      loadSelectedStats(selected);
     }
+    // Only re-fetch when the selected container or panel controls change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, panelTab, tail, timestamps]);
 
   const handleInspectFromStack = (containerId: string) => {
@@ -290,11 +371,23 @@ export function PortainerContainersPage({
           <h2 className="text-lg font-semibold tracking-tight text-slate-100">
             Containers (Portainer)
           </h2>
-          <p className="text-xs text-slate-400">
-            {fetchedAt
-              ? `Synced ${new Date(fetchedAt).toLocaleTimeString()}`
-              : "Docker container health and live log viewer"}
-          </p>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span>
+              {fetchedAt
+                ? `Synced ${new Date(fetchedAt).toLocaleTimeString()}`
+                : "Docker container health and live log viewer"}
+            </span>
+            {containerStatsTotals ? (
+              <span className="rounded-full border border-slate-700 bg-slate-900/90 px-2 py-0.5 font-mono text-[10px] text-slate-200">
+                CPU {containerStatsTotals.cpuPercent.toFixed(1)}% · RAM{" "}
+                {formatBytes(containerStatsTotals.memoryUsedBytes)}
+              </span>
+            ) : containerStatsLoading ? (
+              <span className="text-[11px] text-slate-500">Sampling stats...</span>
+            ) : containerStatsError ? (
+              <span className="text-[11px] text-amber-300">{containerStatsError}</span>
+            ) : null}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -916,16 +1009,30 @@ export function PortainerContainersPage({
           </button>
         ))}
 
-        <div className="relative ml-auto w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter containers..."
-            aria-label="Filter containers"
-            className="w-full rounded-xl border border-slate-800 bg-slate-900/90 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
-          />
+        <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as ContainerSort)}
+            aria-label="Sort containers"
+            className="rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-500"
+          >
+            <option value="status">Sort: Status</option>
+            <option value="cpu">Sort: CPU (highest)</option>
+            <option value="memory">Sort: RAM (highest)</option>
+            <option value="name">Sort: Name (A–Z)</option>
+          </select>
+
+          <div className="relative flex-1 sm:w-64 sm:flex-initial">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter containers..."
+              aria-label="Filter containers"
+              className="w-full rounded-xl border border-slate-800 bg-slate-900/90 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
+            />
+          </div>
         </div>
       </div>
 
@@ -1022,6 +1129,53 @@ export function PortainerContainersPage({
                           </span>
                         )}
                       </div>
+
+                      {container.state === "running" &&
+                        (() => {
+                          const stat = containerStats[container.id];
+                          if (stat) {
+                            return (
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-medium ${cpuToneClass(
+                                    stat.cpu_percent,
+                                  )}`}
+                                  title={`${stat.online_cpus} host CPU core(s)`}
+                                >
+                                  CPU {stat.cpu_percent.toFixed(1)}%
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-medium ${ramToneClass(
+                                    stat.memory_percent,
+                                  )}`}
+                                  title={
+                                    stat.memory_limit_bytes > 0
+                                      ? `${stat.memory_percent.toFixed(1)}% of ${formatBytes(stat.memory_limit_bytes)}`
+                                      : undefined
+                                  }
+                                >
+                                  RAM {formatBytes(stat.memory_used_bytes)}
+                                  {stat.memory_limit_bytes > 0
+                                    ? ` (${stat.memory_percent.toFixed(1)}%)`
+                                    : ""}
+                                </span>
+                                {stat.memory_cache_bytes > 0 && (
+                                  <span className="text-slate-500">
+                                    +{formatBytes(stat.memory_cache_bytes)} cache
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          }
+                          if (containerStatsLoading) {
+                            return (
+                              <p className="mt-2 text-[10px] text-slate-500">
+                                Sampling CPU &amp; RAM...
+                              </p>
+                            );
+                          }
+                          return null;
+                        })()}
                     </div>
 
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1197,12 +1351,18 @@ export function PortainerContainersPage({
                   )}
                   <button
                     type="button"
-                    onClick={() =>
-                      panelTab === "logs"
-                        ? loadLogs(selected, tail, timestamps)
-                        : loadInspect(selected)
+                    onClick={() => {
+                      if (panelTab === "logs") {
+                        loadLogs(selected, tail, timestamps);
+                      } else {
+                        loadInspect(selected);
+                        loadSelectedStats(selected);
+                        onRefreshStats?.();
+                      }
+                    }}
+                    disabled={
+                      panelTab === "logs" ? logsLoading : inspectLoading || selectedStatsLoading
                     }
-                    disabled={panelTab === "logs" ? logsLoading : inspectLoading}
                     aria-label={panelTab === "logs" ? "Refresh logs" : "Refresh config"}
                     className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                   >
@@ -1326,6 +1486,117 @@ export function PortainerContainersPage({
                   <div className="h-80 animate-pulse rounded-xl bg-slate-950" />
                 ) : inspectData ? (
                   <div className="max-h-[36rem] space-y-4 overflow-auto pr-1 text-[11px]">
+                    {/* Resource Usage */}
+                    <div className="space-y-1.5">
+                      <h4 className="font-semibold text-slate-200">Resource Usage</h4>
+                      {selected.state !== "running" ? (
+                        <p className="rounded-lg border border-dashed border-slate-800 bg-slate-950/50 px-2.5 py-2 text-slate-500">
+                          Live stats are only available while the container is running.
+                        </p>
+                      ) : selectedStats ? (
+                        (() => {
+                          const limit = selectedStats.memory_limit_bytes;
+                          const usedPct =
+                            limit > 0
+                              ? Math.min(100, (selectedStats.memory_used_bytes / limit) * 100)
+                              : 0;
+                          const cachePct =
+                            limit > 0
+                              ? Math.min(
+                                  Math.max(0, 100 - usedPct),
+                                  (selectedStats.memory_cache_bytes / limit) * 100,
+                                )
+                              : 0;
+                          return (
+                            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-400">CPU</span>
+                                <span className="font-mono text-slate-100">
+                                  {selectedStats.cpu_percent.toFixed(2)}%{" "}
+                                  <span className="text-slate-500">
+                                    ({selectedStats.online_cpus} cores)
+                                  </span>
+                                </span>
+                              </div>
+
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">Memory</span>
+                                  <span className="font-mono text-slate-100">
+                                    {formatBytes(selectedStats.memory_used_bytes)}
+                                    {limit > 0 ? ` / ${formatBytes(limit)}` : ""}{" "}
+                                    {limit > 0 && (
+                                      <span className="text-slate-400">
+                                        ({selectedStats.memory_percent.toFixed(1)}%)
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                                {limit > 0 && (
+                                  <div
+                                    aria-label="Container memory breakdown"
+                                    className="flex h-2 w-full overflow-hidden rounded-full bg-slate-800"
+                                  >
+                                    <div
+                                      className="h-full bg-violet-500"
+                                      style={{ width: `${usedPct}%` }}
+                                    />
+                                    <div
+                                      className="h-full bg-sky-400/60"
+                                      style={{ width: `${cachePct}%` }}
+                                    />
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                                  <span className="inline-flex items-center gap-1">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+                                    Working Set: {formatBytes(selectedStats.memory_used_bytes)}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-sky-400/60" />
+                                    Reclaimable Cache:{" "}
+                                    {formatBytes(selectedStats.memory_cache_bytes)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2 border-t border-slate-800/80 pt-2 font-mono text-[10px]">
+                                <div>
+                                  <p className="font-sans text-slate-500">Network I/O</p>
+                                  <p className="text-slate-200">
+                                    RX {formatBytes(selectedStats.network_rx_bytes)} · TX{" "}
+                                    {formatBytes(selectedStats.network_tx_bytes)}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="font-sans text-slate-500">Block I/O</p>
+                                  <p className="text-slate-200">
+                                    Read {formatBytes(selectedStats.block_read_bytes)} · Write{" "}
+                                    {formatBytes(selectedStats.block_write_bytes)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {selectedStats.pids !== null && (
+                                <div className="flex items-center justify-between border-t border-slate-800/80 pt-1.5 text-[10px]">
+                                  <span className="text-slate-500">PIDs</span>
+                                  <span className="font-mono text-slate-200">
+                                    {selectedStats.pids}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : selectedStatsLoading ? (
+                        <div className="h-24 animate-pulse rounded-lg bg-slate-950/70" />
+                      ) : selectedStatsError ? (
+                        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-200">
+                          {selectedStatsError}
+                        </p>
+                      ) : null}
+                    </div>
+
                     {/* Mounts */}
                     <div className="space-y-1.5">
                       <h4 className="font-semibold text-slate-200">

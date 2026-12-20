@@ -715,6 +715,60 @@ def make_portainer_handler():
                     },
                 )
                 return
+            if self.path.startswith("/api/endpoints/2/docker/containers/abc123def4567890/stats"):
+                self._send_json(
+                    200,
+                    {
+                        "name": "/demo-app",
+                        "read": "2026-12-20T11:00:00Z",
+                        "cpu_stats": {
+                            "cpu_usage": {"total_usage": 200_000_000},
+                            "system_cpu_usage": 10_000_000_000,
+                            "online_cpus": 4,
+                        },
+                        "precpu_stats": {
+                            "cpu_usage": {"total_usage": 100_000_000},
+                            "system_cpu_usage": 6_000_000_000,
+                        },
+                        "memory_stats": {
+                            "usage": 100_000_000,
+                            "limit": 1_000_000_000,
+                            "stats": {"inactive_file": 20_000_000},
+                        },
+                        "networks": {"eth0": {"rx_bytes": 2048, "tx_bytes": 1024}},
+                        "blkio_stats": {
+                            "io_service_bytes_recursive": [
+                                {"op": "read", "value": 4096},
+                                {"op": "write", "value": 2048},
+                            ]
+                        },
+                        "pids_stats": {"current": 9},
+                    },
+                )
+                return
+            if self.path.startswith("/api/endpoints/2/docker/containers/watchtower-id/stats"):
+                self._send_json(
+                    200,
+                    {
+                        "name": "/watchtower",
+                        "cpu_stats": {
+                            "cpu_usage": {"total_usage": 120_000_000},
+                            "system_cpu_usage": 10_000_000_000,
+                            "online_cpus": 4,
+                        },
+                        "precpu_stats": {
+                            "cpu_usage": {"total_usage": 100_000_000},
+                            "system_cpu_usage": 6_000_000_000,
+                        },
+                        "memory_stats": {
+                            "usage": 40_000_000,
+                            "limit": 1_000_000_000,
+                            "stats": {"inactive_file": 5_000_000},
+                        },
+                        "pids_stats": {"current": 5},
+                    },
+                )
+                return
             if self.path.startswith("/api/endpoints/2/docker/containers/abc123def4567890/logs"):
                 raw = _docker_frame(1, "2026-12-19T01:00:00Z Server ready\n") + _docker_frame(
                     2, "2026-12-19T01:00:01Z Sample warning\n"
@@ -1118,6 +1172,29 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert code == 200
     assert cinsp["mounts"][0]["source"] == "/srv/demo"
     assert "supersecret" not in json.dumps(cinsp["env"])
+
+    # Per-container CPU & RAM stats (bulk + cache + refresh + single)
+    code, stats_all = http_json(f"{base_url}/api/portainer/containers/stats")
+    assert code == 200
+    assert stats_all["configured"] is True and stats_all["error"] is None
+    assert stats_all["cached"] is False
+    assert stats_all["items"][cid]["cpu_percent"] == 10.0
+    assert stats_all["items"][cid]["memory_used_bytes"] == 80_000_000
+    assert stats_all["items"][cid]["memory_cache_bytes"] == 20_000_000
+    assert stats_all["total_cpu_percent"] == 12.0
+    assert stats_all["total_memory_used_bytes"] == 115_000_000
+
+    code, stats_cached = http_json(f"{base_url}/api/portainer/containers/stats")
+    assert code == 200 and stats_cached["cached"] is True
+
+    code, stats_fresh = http_json(f"{base_url}/api/portainer/containers/stats?refresh=true")
+    assert code == 200 and stats_fresh["cached"] is False
+
+    code, stats_one = http_json(f"{base_url}/api/portainer/containers/{cid}/stats")
+    assert code == 200
+    assert stats_one["pids"] == 9
+    assert stats_one["network_rx_bytes"] == 2048
+    assert stats_one["block_write_bytes"] == 2048
 
     assert ctrs["items"][0]["auto_update"] is True
 

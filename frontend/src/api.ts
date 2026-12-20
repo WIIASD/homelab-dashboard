@@ -4,10 +4,12 @@ import type {
   AvailableGitHubRepo,
   ContainerActionResponse,
   ContainerLogsResponse,
+  ContainerResourceStats,
   HealthResponse,
   IssueLabel,
   PortainerContainerInspectResponse,
   PortainerContainerListResponse,
+  PortainerContainerStatsListResponse,
   PortainerStackDetailResponse,
   PortainerStackListResponse,
   ProxmoxGuestDetailResponse,
@@ -192,6 +194,21 @@ export async function fetchProxmoxGuestDetail(
 
 export async function fetchPortainerContainers(): Promise<PortainerContainerListResponse> {
   const res = await fetch("/api/portainer/containers");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchContainerStatsAll(
+  refresh = false,
+): Promise<PortainerContainerStatsListResponse> {
+  const url = refresh ? "/api/portainer/containers/stats?refresh=true" : "/api/portainer/containers/stats";
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchContainerStats(containerId: string): Promise<ContainerResourceStats> {
+  const res = await fetch(`/api/portainer/containers/${encodeURIComponent(containerId)}/stats`);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

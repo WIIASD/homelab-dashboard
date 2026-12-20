@@ -135,6 +135,7 @@ class Settings:
     portainer_endpoint_id: int | None = None
     portainer_verify_ssl: bool = True
     portainer_web_url: str | None = None
+    portainer_stats_cache_ttl_seconds: int = 15
 
     truenas_url: str | None = None
     truenas_api_key: str | None = None
@@ -298,6 +299,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         portainer_sources, "PORTAINER_INSECURE", "PORTAINER_VERIFY_SSL"
     )
     portainer_web_url = _first_value(portainer_sources, ("PORTAINER_WEB_URL",)) or portainer_url
+    portainer_stats_cache_ttl_seconds = _parse_int(
+        _first_value(portainer_sources, ("PORTAINER_STATS_CACHE_TTL_SECONDS",)), default=15
+    )
 
     truenas_url = normalize_truenas_base_url(
         _first_value(truenas_sources, ("TRUE_NAS_ENDPOINT", "TRUENAS_URL", "TRUENAS_BASE_URL"))
@@ -361,6 +365,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         portainer_endpoint_id=portainer_endpoint_id,
         portainer_verify_ssl=portainer_verify_ssl,
         portainer_web_url=portainer_web_url,
+        portainer_stats_cache_ttl_seconds=portainer_stats_cache_ttl_seconds,
         truenas_url=truenas_url,
         truenas_api_key=truenas_api_key,
         truenas_verify_ssl=truenas_verify_ssl,

@@ -13,6 +13,23 @@ vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return {
     ...actual,
+    fetchContainerStats: vi.fn().mockResolvedValue({
+      id: "run-heavy",
+      name: "heavy-app",
+      cpu_percent: 42.5,
+      online_cpus: 8,
+      memory_used_bytes: 512 * 1024 * 1024,
+      memory_cache_bytes: 64 * 1024 * 1024,
+      memory_total_bytes: 576 * 1024 * 1024,
+      memory_limit_bytes: 1024 * 1024 * 1024,
+      memory_percent: 50.0,
+      network_rx_bytes: 4 * 1024 * 1024,
+      network_tx_bytes: 2 * 1024 * 1024,
+      block_read_bytes: 10 * 1024 * 1024,
+      block_write_bytes: 1024 * 1024,
+      pids: 18,
+      read_at: "2026-12-20T11:00:00Z",
+    }),
     fetchContainerLogs: vi.fn().mockResolvedValue({
       container_id: "bbbb111122223333",
       tail: 250,
@@ -434,5 +451,126 @@ describe("PortainerContainersPage", () => {
       expect(redeployPortainerStack).toHaveBeenCalledWith(7, true);
     });
     expect(screen.getByText(/Stack 'worker-stack' pulled and redeployed\./i)).toBeInTheDocument();
+  });
+
+  it("renders inline CPU/RAM badges, supports sorting by CPU/RAM, and shows resource usage in Config", async () => {
+    const user = userEvent.setup();
+    const runningContainers: PortainerContainer[] = [
+      {
+        id: "run-light",
+        short_id: "run-light",
+        name: "light-app",
+        image: "light:1",
+        state: "running",
+        status: "Up 2 hours",
+        health: "healthy",
+        needs_attention: false,
+        stack: null,
+        created_at: null,
+        ports: [],
+      },
+      {
+        id: "run-heavy",
+        short_id: "run-heavy",
+        name: "heavy-app",
+        image: "heavy:1",
+        state: "running",
+        status: "Up 3 hours",
+        health: "healthy",
+        needs_attention: false,
+        stack: null,
+        created_at: null,
+        ports: [],
+      },
+    ];
+
+    render(
+      <PortainerContainersPage
+        containers={runningContainers}
+        summary={{ total: 2, running: 2, attention: 0, stopped: 0 }}
+        stacks={[]}
+        stacksSummary={{ total: 0, active: 0, inactive: 0 }}
+        stacksLoading={false}
+        stacksError={null}
+        activeSubTab="containers"
+        selectedStackId={null}
+        containerStats={{
+          "run-light": {
+            id: "run-light",
+            name: "light-app",
+            cpu_percent: 1.2,
+            online_cpus: 8,
+            memory_used_bytes: 64 * 1024 * 1024,
+            memory_cache_bytes: 8 * 1024 * 1024,
+            memory_total_bytes: 72 * 1024 * 1024,
+            memory_limit_bytes: 1024 * 1024 * 1024,
+            memory_percent: 6.25,
+            network_rx_bytes: 1024,
+            network_tx_bytes: 512,
+            block_read_bytes: 0,
+            block_write_bytes: 0,
+            pids: 4,
+            read_at: "2026-12-20T11:00:00Z",
+          },
+          "run-heavy": {
+            id: "run-heavy",
+            name: "heavy-app",
+            cpu_percent: 42.5,
+            online_cpus: 8,
+            memory_used_bytes: 512 * 1024 * 1024,
+            memory_cache_bytes: 64 * 1024 * 1024,
+            memory_total_bytes: 576 * 1024 * 1024,
+            memory_limit_bytes: 1024 * 1024 * 1024,
+            memory_percent: 50.0,
+            network_rx_bytes: 4 * 1024 * 1024,
+            network_tx_bytes: 2 * 1024 * 1024,
+            block_read_bytes: 10 * 1024 * 1024,
+            block_write_bytes: 1024 * 1024,
+            pids: 18,
+            read_at: "2026-12-20T11:00:00Z",
+          },
+        }}
+        containerStatsTotals={{ cpuPercent: 43.7, memoryUsedBytes: 576 * 1024 * 1024 }}
+        webUrl="https://port.example.local"
+        loading={false}
+        configured={true}
+        error={null}
+        fetchedAt={null}
+        refreshing={false}
+        onSelectSubTab={vi.fn()}
+        onSelectStack={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/CPU 43\.7% · RAM 576 MiB/)).toBeInTheDocument();
+    expect(screen.getByText("CPU 1.2%")).toBeInTheDocument();
+    expect(screen.getByText("CPU 42.5%")).toBeInTheDocument();
+    expect(screen.getByText("RAM 512 MiB (50.0%)")).toBeInTheDocument();
+
+    // Initial order matches input (light-app before heavy-app)
+    const beforeSort = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(beforeSort.slice(0, 2)).toEqual(["light-app", "heavy-app"]);
+
+    // Sort by CPU descending moves heavy-app first
+    await user.selectOptions(screen.getByLabelText("Sort containers"), "cpu");
+    const afterCpuSort = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(afterCpuSort.slice(0, 2)).toEqual(["heavy-app", "light-app"]);
+
+    // Sort by RAM descending keeps heavy-app first
+    await user.selectOptions(screen.getByLabelText("Sort containers"), "memory");
+    const afterRamSort = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(afterRamSort.slice(0, 2)).toEqual(["heavy-app", "light-app"]);
+
+    // Opening Config shows detailed Resource Usage panel
+    await user.click(screen.getByRole("button", { name: "View config for heavy-app" }));
+    await waitFor(() => {
+      expect(screen.getByText("Resource Usage")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Working Set: 512 MiB/)).toBeInTheDocument();
+    expect(screen.getByText(/Reclaimable Cache: 64\.0 MiB/)).toBeInTheDocument();
+    expect(screen.getByText(/RX 4\.00 MiB · TX 2\.00 MiB/)).toBeInTheDocument();
+    expect(screen.getByText(/Read 10\.0 MiB · Write 1\.00 MiB/)).toBeInTheDocument();
+    expect(screen.getByText("18")).toBeInTheDocument();
   });
 });

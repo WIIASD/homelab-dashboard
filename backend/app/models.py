@@ -475,6 +475,34 @@ class ContainerActionResponse(BaseModel):
     message: str
 
 
+class ContainerResourceStats(BaseModel):
+    id: str
+    name: str | None = None
+    cpu_percent: float = 0.0
+    online_cpus: int = 1
+    memory_used_bytes: int = 0
+    memory_cache_bytes: int = 0
+    memory_total_bytes: int = 0
+    memory_limit_bytes: int = 0
+    memory_percent: float = 0.0
+    network_rx_bytes: int = 0
+    network_tx_bytes: int = 0
+    block_read_bytes: int = 0
+    block_write_bytes: int = 0
+    pids: int | None = None
+    read_at: str | None = None
+
+
+class PortainerContainerStatsListResponse(BaseModel):
+    items: dict[str, ContainerResourceStats] = Field(default_factory=dict)
+    total_cpu_percent: float = 0.0
+    total_memory_used_bytes: int = 0
+    cached: bool = False
+    fetched_at: str | None = None
+    configured: bool
+    error: str | None = None
+
+
 class ContainerMount(BaseModel):
     type: str = "bind"
     source: str = ""

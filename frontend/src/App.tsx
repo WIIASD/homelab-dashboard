@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Box, CheckSquare, Cpu, ExternalLink, Globe, RefreshCw, Server, Star } from "lucide-react";
 import {
+  fetchContainerStatsAll,
   fetchHealth,
   fetchIssueLabels,
   fetchIssues,
@@ -20,6 +21,7 @@ import { SearchBar } from "./components/SearchBar";
 import { normalizeLegacyHash, parseRoute, type RouteState } from "./routes";
 import type {
   ActionItem,
+  ContainerResourceStats,
   ContainerSummary,
   HealthResponse,
   IssueLabel,
@@ -110,6 +112,13 @@ export function App() {
   const [portainerConfigured, setPortainerConfigured] = useState(false);
   const [containersError, setContainersError] = useState<string | null>(null);
   const [containersFetchedAt, setContainersFetchedAt] = useState<string | null>(null);
+  const [containerStats, setContainerStats] = useState<Record<string, ContainerResourceStats>>({});
+  const [containerStatsLoading, setContainerStatsLoading] = useState(false);
+  const [containerStatsError, setContainerStatsError] = useState<string | null>(null);
+  const [containerStatsTotals, setContainerStatsTotals] = useState<{
+    cpuPercent: number;
+    memoryUsedBytes: number;
+  } | null>(null);
 
   const [stacks, setStacks] = useState<PortainerStackSummary[]>([]);
   const [stacksSummary, setStacksSummary] = useState<StackSummaryCounts>(EMPTY_STACK_SUMMARY);
@@ -247,6 +256,29 @@ export function App() {
     }
   }, []);
 
+  const loadContainerStats = useCallback(async (refresh = false) => {
+    setContainerStatsLoading(true);
+    try {
+      const data = await fetchContainerStatsAll(refresh);
+      setContainerStats(data.items);
+      setContainerStatsError(data.error);
+      if (data.configured && !data.error) {
+        setContainerStatsTotals({
+          cpuPercent: data.total_cpu_percent,
+          memoryUsedBytes: data.total_memory_used_bytes,
+        });
+      } else {
+        setContainerStatsTotals(null);
+      }
+    } catch (err) {
+      setContainerStatsError(
+        err instanceof Error ? err.message : "Failed to sample container stats",
+      );
+    } finally {
+      setContainerStatsLoading(false);
+    }
+  }, []);
+
   const loadStacks = useCallback(async () => {
     try {
       const data = await fetchPortainerStacks();
@@ -297,6 +329,11 @@ export function App() {
     }, 15000);
     return () => window.clearInterval(id);
   }, [route.tab, route.proxmoxSelection, pveAutoRefresh, loadProxmox]);
+
+  useEffect(() => {
+    if (route.tab !== "containers" || !portainerConfigured) return;
+    loadContainerStats(false);
+  }, [route.tab, portainerConfigured, loadContainerStats]);
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
@@ -605,6 +642,10 @@ export function App() {
             selectedStackId={route.stackId}
             watchtower={watchtower}
             watchtowerLoading={watchtowerLoading}
+            containerStats={containerStats}
+            containerStatsLoading={containerStatsLoading}
+            containerStatsError={containerStatsError}
+            containerStatsTotals={containerStatsTotals}
             webUrl={portainerWebUrl}
             loading={containersLoading}
             configured={portainerConfigured}
@@ -618,9 +659,15 @@ export function App() {
               navigate(id === null ? "/containers/stacks" : `/containers/stacks/${id}`)
             }
             onRefreshWatchtower={loadWatchtower}
+            onRefreshStats={() => loadContainerStats(true)}
             onRefresh={async () => {
               setRefreshing(true);
-              await Promise.all([loadContainers(), loadStacks(), loadWatchtower()]);
+              await Promise.all([
+                loadContainers(),
+                loadStacks(),
+                loadWatchtower(),
+                loadContainerStats(true),
+              ]);
               setRefreshing(false);
             }}
           />
