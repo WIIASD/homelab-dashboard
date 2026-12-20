@@ -519,9 +519,66 @@ def make_portainer_handler():
                                     "Type": "tcp",
                                 }
                             ],
-                        }
+                        },
+                        {
+                            "Id": "watchtower-id",
+                            "Names": ["/watchtower"],
+                            "Image": "nickfedor/watchtower:latest",
+                            "State": "running",
+                            "Status": "Up 5 hours (healthy)",
+                            "Labels": {"com.docker.compose.project": "watchtower"},
+                            "Ports": [],
+                        },
                     ],
                 )
+                return
+            if self.path.startswith("/api/endpoints/2/docker/containers/watchtower-id/logs"):
+                wt_logs = (
+                    _docker_frame(
+                        2,
+                        '2026-12-19T23:18:19Z time=2026-12-19T15:18:19-08:00 '
+                        'level=info msg="Watchtower 1.25.1 using Docker API v1.44"\n',
+                    )
+                    + _docker_frame(
+                        2,
+                        '2026-12-19T23:18:19Z time=2026-12-19T15:18:19-08:00 '
+                        'level=info msg="Next scheduled run: 2026-12-20 04:00:00 PST in 12h"\n',
+                    )
+                    + _docker_frame(
+                        2,
+                        '2026-12-19T23:23:03Z time=2026-12-19T15:23:03-08:00 '
+                        'level=info msg="Received HTTP API update request" path=/v1/update\n',
+                    )
+                    + _docker_frame(
+                        2,
+                        '2026-12-19T23:23:10Z time=2026-12-19T15:23:10-08:00 '
+                        'level=info msg="Found new image" container=demo-app '
+                        'image=demo:latest new_id=2222bbbb\n',
+                    )
+                    + _docker_frame(
+                        2,
+                        '2026-12-19T23:24:40Z time=2026-12-19T15:24:40-08:00 '
+                        'level=info msg="Started new container" container=demo-app '
+                        'image=demo:latest new_id=abc123def456\n',
+                    )
+                    + _docker_frame(
+                        2,
+                        '2026-12-19T23:24:45Z time=2026-12-19T15:24:45-08:00 '
+                        'level=info msg="Removing image" container_name=demo-app '
+                        'image_id=1111aaaa image_name=demo:latest\n',
+                    )
+                    + _docker_frame(
+                        2,
+                        '2026-12-19T23:24:49Z time=2026-12-19T15:24:49-08:00 '
+                        'level=info msg="Update session completed" '
+                        'failed=0 scanned=1 skipped=0 updated=1\n',
+                    )
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.docker.multiplexed-stream")
+                self.send_header("Content-Length", str(len(wt_logs)))
+                self.end_headers()
+                self.wfile.write(wt_logs)
                 return
             if self.path == "/api/stacks":
                 self._send_json(
@@ -961,7 +1018,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
     code, ctrs = http_json(f"{base_url}/api/portainer/containers")
     assert code == 200
     assert ctrs["error"] is None
-    assert ctrs["summary"]["running"] == 1
+    assert ctrs["summary"]["running"] == 2
     cid = ctrs["items"][0]["id"]
     assert f"/#!/2/docker/containers/{cid}" in (ctrs["items"][0]["portainer_url"] or "")
 
@@ -1011,7 +1068,13 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert code == 200
     assert wt_status["configured"] is True
     assert wt_status["reachable"] is True
+    assert wt_status["version"] == "1.25.1"
+    assert wt_status["next_run"] == "2026-12-20 04:00:00 PST"
     assert wt_status["metrics"]["scans_total"] == 2
+    assert len(wt_status["recent_sessions"]) == 1
+    assert wt_status["recent_sessions"][0]["containers"][0]["name"] == "demo-app"
+    assert wt_status["recent_sessions"][0]["containers"][0]["live_state"] == "running"
+    assert len(wt_status["monitored_containers"]) >= 1
 
     code, wt_upd = http_json(f"{base_url}/api/portainer/watchtower/update", method="POST")
     assert code == 200

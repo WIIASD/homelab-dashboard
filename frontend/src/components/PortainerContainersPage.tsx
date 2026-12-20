@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Box,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   FolderOpen,
@@ -125,6 +127,8 @@ export function PortainerContainersPage({
   const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
   const [watchtowerConfirm, setWatchtowerConfirm] = useState(false);
   const [watchtowerBusy, setWatchtowerBusy] = useState(false);
+  const [watchtowerExpanded, setWatchtowerExpanded] = useState(false);
+  const [selectedSessionIdx, setSelectedSessionIdx] = useState(0);
   const [actionNotice, setActionNotice] = useState<{
     tone: "ok" | "error";
     text: string;
@@ -396,104 +400,490 @@ export function PortainerContainersPage({
         />
       ) : (
         <>
-          {/* Watchtower status strip */}
-          {watchtower?.configured && (
-            <section
-              aria-label="Watchtower auto-updates"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3 text-xs"
-            >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      watchtower.reachable ? "bg-emerald-400" : "bg-amber-400"
-                    }`}
-                  />
-                  Watchtower
-                  <span className="font-normal text-slate-400">
-                    {watchtowerLoading
-                      ? "checking..."
-                      : watchtower.reachable
-                        ? "Online"
-                        : "Unavailable"}
-                  </span>
-                </span>
+          {/* Expandable Watchtower auto-updates panel */}
+          {watchtower?.configured &&
+            (() => {
+              const sessions = watchtower.recent_sessions ?? [];
+              const activeSession = sessions[selectedSessionIdx] ?? sessions[0] ?? null;
+              const postUpdateAttention = watchtower.post_update_attention ?? 0;
+              const monitored = watchtower.monitored_containers ?? [];
+              const updatedInLastSet = new Set(
+                (sessions[0]?.containers ?? [])
+                  .filter((c) => c.result === "updated")
+                  .map((c) => c.name),
+              );
+              const fallbackMonitored =
+                monitored.length > 0
+                  ? monitored
+                  : containers
+                      .filter((c) => Boolean(c.auto_update))
+                      .map((c) => ({
+                        id: c.id,
+                        name: c.name,
+                        image: c.image,
+                        stack: c.stack,
+                        state: c.state,
+                        status: c.status,
+                        health: c.health,
+                        needs_attention: c.needs_attention,
+                        updated_in_last_scan: updatedInLastSet.has(c.name),
+                      }));
 
-                {watchtower.schedule && (
-                  <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-                    {watchtower.schedule}
-                  </span>
-                )}
+              const openLogsByName = (name: string) => {
+                const match = containers.find((c) => c.name === name);
+                if (match) {
+                  setSelected(match);
+                  setPanelTab("logs");
+                }
+              };
 
-                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
-                  {optedInCount} opted in
-                </span>
+              return (
+                <section
+                  aria-label="Watchtower auto-updates"
+                  className="overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/75 text-xs"
+                >
+                  {/* Summary header row */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            watchtower.reachable ? "bg-emerald-400" : "bg-amber-400"
+                          }`}
+                        />
+                        Watchtower
+                        <span className="font-normal text-slate-400">
+                          {watchtowerLoading
+                            ? "checking..."
+                            : watchtower.reachable
+                              ? "Online"
+                              : "Unavailable"}
+                        </span>
+                      </span>
 
-                {watchtower.metrics && (
-                  <span className="font-mono text-[11px] text-slate-400">
-                    Last scan: {watchtower.metrics.scanned} scanned ·{" "}
-                    {watchtower.metrics.updated} updated ·{" "}
-                    {watchtower.metrics.failed} failed ·{" "}
-                    {watchtower.metrics.scans_total} runs
-                  </span>
-                )}
+                      {watchtower.version && (
+                        <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                          v{watchtower.version}
+                        </span>
+                      )}
 
-                {!watchtower.reachable && watchtower.error && (
-                  <span className="text-[11px] text-amber-300">{watchtower.error}</span>
-                )}
-              </div>
+                      {watchtower.schedule && (
+                        <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                          {watchtower.schedule}
+                        </span>
+                      )}
 
-              <div className="flex flex-wrap items-center gap-2">
-                {watchtowerConfirm ? (
-                  <div className="flex items-center gap-2 text-[11px]">
-                    <span className="font-medium text-amber-200">
-                      Run Watchtower update check now?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleRunWatchtower}
-                      disabled={watchtowerBusy}
-                      className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-                    >
-                      Confirm
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWatchtowerConfirm(false)}
-                      className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
-                    >
-                      Cancel
-                    </button>
+                      <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
+                        {optedInCount} opted in
+                      </span>
+
+                      {watchtower.metrics && (
+                        <>
+                          <span className="rounded-full border border-slate-700/80 bg-slate-950/60 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                            {watchtower.metrics.scanned} scanned
+                          </span>
+                          <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] text-indigo-200">
+                            {watchtower.metrics.updated} updated
+                          </span>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                              watchtower.metrics.failed > 0
+                                ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                                : "border-slate-700/80 bg-slate-950/60 text-slate-400"
+                            }`}
+                          >
+                            {watchtower.metrics.failed} failed
+                          </span>
+                        </>
+                      )}
+
+                      {postUpdateAttention > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-rose-200">
+                          <AlertTriangle className="h-3 w-3" />
+                          {postUpdateAttention} post-update{" "}
+                          {postUpdateAttention === 1 ? "issue" : "issues"}
+                        </span>
+                      )}
+
+                      {!watchtower.reachable && watchtower.error && (
+                        <span className="text-[11px] text-amber-300">{watchtower.error}</span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {watchtowerConfirm ? (
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span className="font-medium text-amber-200">
+                            Run Watchtower update check now?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleRunWatchtower}
+                            disabled={watchtowerBusy}
+                            className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWatchtowerConfirm(false)}
+                            className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            aria-expanded={watchtowerExpanded}
+                            aria-label="Toggle Watchtower details"
+                            onClick={() => setWatchtowerExpanded((v) => !v)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
+                          >
+                            Details
+                            {watchtowerExpanded ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          {watchtowerContainer && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelected(watchtowerContainer);
+                                setPanelTab("logs");
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
+                            >
+                              <Terminal className="h-3 w-3" />
+                              View Logs
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setWatchtowerConfirm(true)}
+                            disabled={watchtowerBusy || !watchtower.reachable}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-100 transition hover:bg-indigo-500/25 disabled:opacity-45"
+                          >
+                            <RotateCw
+                              className={`h-3 w-3 ${watchtowerBusy ? "animate-spin" : ""}`}
+                            />
+                            {watchtowerBusy ? "Checking..." : "Check for Updates Now"}
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                ) : (
-                  <>
-                    {watchtowerContainer && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelected(watchtowerContainer);
-                          setPanelTab("logs");
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
-                      >
-                        <Terminal className="h-3 w-3" />
-                        View Logs
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setWatchtowerConfirm(true)}
-                      disabled={watchtowerBusy || !watchtower.reachable}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-100 transition hover:bg-indigo-500/25 disabled:opacity-45"
-                    >
-                      <RotateCw className={`h-3 w-3 ${watchtowerBusy ? "animate-spin" : ""}`} />
-                      {watchtowerBusy ? "Checking..." : "Check for Updates Now"}
-                    </button>
-                  </>
-                )}
-              </div>
-            </section>
-          )}
+
+                  {/* Expanded details */}
+                  {watchtowerExpanded && (
+                    <div className="space-y-5 border-t border-slate-800/80 bg-slate-950/40 p-4">
+                      {/* Prometheus Metrics Grid */}
+                      {watchtower.metrics && (
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                          <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                              Last Scanned
+                            </p>
+                            <p className="mt-1 font-mono text-lg font-semibold text-slate-100">
+                              {watchtower.metrics.scanned}
+                            </p>
+                            <p className="text-[10px] text-slate-500">containers checked</p>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                              Last Updated
+                            </p>
+                            <p className="mt-1 font-mono text-lg font-semibold text-indigo-300">
+                              {watchtower.metrics.updated}
+                            </p>
+                            <p className="text-[10px] text-slate-500">images pulled</p>
+                          </div>
+
+                          <div
+                            className={`rounded-xl border p-3 ${
+                              watchtower.metrics.failed > 0
+                                ? "border-rose-500/40 bg-rose-500/10"
+                                : "border-slate-800 bg-slate-900/75"
+                            }`}
+                          >
+                            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                              Update Errors
+                            </p>
+                            <p
+                              className={`mt-1 font-mono text-lg font-semibold ${
+                                watchtower.metrics.failed > 0 ? "text-rose-300" : "text-slate-100"
+                              }`}
+                            >
+                              {watchtower.metrics.failed}
+                            </p>
+                            <p className="text-[10px] text-slate-500">pull / recreate errors</p>
+                          </div>
+
+                          <div
+                            className={`rounded-xl border p-3 ${
+                              postUpdateAttention > 0
+                                ? "border-rose-500/40 bg-rose-500/10"
+                                : "border-slate-800 bg-slate-900/75"
+                            }`}
+                          >
+                            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                              Post-Update Issues
+                            </p>
+                            <p
+                              className={`mt-1 font-mono text-lg font-semibold ${
+                                postUpdateAttention > 0 ? "text-rose-300" : "text-emerald-300"
+                              }`}
+                            >
+                              {postUpdateAttention}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              {postUpdateAttention > 0
+                                ? "restarting or unhealthy"
+                                : "All healthy"}
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                              Total Scans
+                            </p>
+                            <p className="mt-1 font-mono text-lg font-semibold text-slate-100">
+                              {watchtower.metrics.scans_total}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              {watchtower.metrics.scans_failed_total ?? 0} failed ·{" "}
+                              {watchtower.metrics.scans_skipped_total} skipped
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
+                            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                              Next Run
+                            </p>
+                            <p className="mt-1 break-words font-mono text-[11px] font-semibold text-slate-200">
+                              {watchtower.next_run ?? watchtower.schedule ?? "—"}
+                            </p>
+                            {watchtower.last_run_at && (
+                              <p className="mt-0.5 text-[10px] text-slate-500">
+                                Last: {new Date(watchtower.last_run_at).toLocaleString()}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Recent Update Run Details */}
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="text-xs font-semibold text-slate-200">
+                              {selectedSessionIdx === 0 ? "Last Update Run" : "Update Run"}
+                            </h4>
+                            {activeSession && (
+                              <>
+                                <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] capitalize text-slate-300">
+                                  {activeSession.trigger}
+                                </span>
+                                {activeSession.completed_at && (
+                                  <span className="font-mono text-[10px] text-slate-400">
+                                    {new Date(activeSession.completed_at).toLocaleString()}
+                                  </span>
+                                )}
+                                <span className="font-mono text-[10px] text-slate-500">
+                                  ({activeSession.scanned} scanned · {activeSession.updated}{" "}
+                                  updated · {activeSession.failed} failed)
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          {sessions.length > 1 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {sessions.map((s, idx) => (
+                                <button
+                                  key={`${s.completed_at ?? idx}-${idx}`}
+                                  type="button"
+                                  onClick={() => setSelectedSessionIdx(idx)}
+                                  className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition ${
+                                    idx === selectedSessionIdx
+                                      ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-100"
+                                      : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                                  }`}
+                                >
+                                  #{sessions.length - idx}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {!activeSession ? (
+                          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 px-4 py-4 text-[11px] text-slate-500">
+                            No completed Watchtower scans recorded in recent logs yet.
+                          </div>
+                        ) : activeSession.containers.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 px-4 py-4 text-[11px] text-slate-400">
+                            Scanned {activeSession.scanned} container(s) — all already up to date.
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto rounded-xl border border-slate-800">
+                            <table className="w-full text-left text-[11px]">
+                              <thead className="bg-slate-900/90 text-[10px] uppercase tracking-wider text-slate-400">
+                                <tr>
+                                  <th className="px-3 py-2 font-medium">Container &amp; Image</th>
+                                  <th className="px-3 py-2 font-medium">Watchtower</th>
+                                  <th className="px-3 py-2 font-medium">Current Live Health</th>
+                                  <th className="px-3 py-2 text-right font-medium">Action</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/80 bg-slate-900/40">
+                                {activeSession.containers.map((item) => {
+                                  const canOpenLogs = containers.some((c) => c.name === item.name);
+                                  return (
+                                    <tr key={item.name}>
+                                      <td className="px-3 py-2">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-semibold text-slate-100">
+                                            {item.name}
+                                          </span>
+                                          {item.currently_opted_in === false && (
+                                            <span className="rounded-full border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-400">
+                                              Opted out
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="truncate font-mono text-[10px] text-slate-400">
+                                          {item.image ?? "—"}
+                                        </p>
+                                        {(item.old_image_id || item.new_image_id) && (
+                                          <p className="font-mono text-[10px] text-slate-500">
+                                            {item.old_image_id ?? "?"} → {item.new_image_id ?? "?"}
+                                          </p>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 align-top">
+                                        {item.result === "failed" ? (
+                                          <div>
+                                            <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-200">
+                                              Failed
+                                            </span>
+                                            {item.error && (
+                                              <p className="mt-1 max-w-xs break-words text-[10px] text-rose-300">
+                                                {item.error}
+                                              </p>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                                            Updated
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 align-top">
+                                        {item.needs_attention ? (
+                                          <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-200">
+                                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                                            {item.live_status ?? item.live_state ?? "attention"}
+                                          </span>
+                                        ) : item.live_state === "running" ? (
+                                          <div>
+                                            <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium capitalize text-emerald-200">
+                                              {item.live_health ?? item.live_state}
+                                            </span>
+                                            {item.live_status && (
+                                              <p className="mt-0.5 text-[10px] text-slate-500">
+                                                {item.live_status}
+                                              </p>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="inline-flex items-center rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
+                                            {item.live_status ?? "not found"}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 text-right align-top">
+                                        {canOpenLogs && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openLogsByName(item.name)}
+                                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1 text-[10px] font-medium text-slate-200 hover:border-indigo-500/50 hover:text-indigo-200"
+                                          >
+                                            <Terminal className="h-3 w-3" />
+                                            Logs
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Currently Monitored Containers */}
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-semibold text-slate-200">
+                          Currently Monitored ({fallbackMonitored.length})
+                        </h4>
+                        {fallbackMonitored.length === 0 ? (
+                          <p className="text-[11px] text-slate-500">
+                            No containers currently carry the Watchtower opt-in label.
+                          </p>
+                        ) : (
+                          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {fallbackMonitored.map((m) => (
+                              <div
+                                key={m.id}
+                                className="flex items-start justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-semibold text-slate-100">
+                                      {m.name}
+                                    </span>
+                                    <span
+                                      className={`rounded-full border px-1.5 py-0.5 text-[9px] font-medium capitalize ${
+                                        m.needs_attention
+                                          ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                                          : m.state === "running"
+                                            ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-200"
+                                            : "border-slate-700 bg-slate-800 text-slate-400"
+                                      }`}
+                                    >
+                                      {m.health ?? m.state}
+                                    </span>
+                                  </div>
+                                  <p className="truncate font-mono text-[10px] text-slate-500">
+                                    {m.image}
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] text-slate-400">
+                                    {m.updated_in_last_scan ? "Updated in last run" : "Up to date"}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openLogsByName(m.name)}
+                                  className="shrink-0 rounded-md border border-slate-700 bg-slate-950/60 px-2 py-1 text-[10px] text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200"
+                                >
+                                  Logs
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
 
           {/* Summary pills */}
       <div className="flex flex-wrap items-center gap-2">

@@ -234,14 +234,58 @@ describe("PortainerContainersPage", () => {
           configured: true,
           reachable: true,
           schedule: "Daily 4:00 AM PT",
+          version: "1.25.1",
+          next_run: "2026-12-20 04:00:00 PST",
+          last_run_at: "2026-12-19T23:24:49Z",
+          post_update_attention: 1,
           metrics: {
             scanned: 7,
-            updated: 0,
+            updated: 6,
             failed: 0,
             skipped: 0,
             scans_total: 2,
+            scans_failed_total: 0,
             scans_skipped_total: 0,
           },
+          recent_sessions: [
+            {
+              completed_at: "2026-12-19T23:24:49Z",
+              trigger: "manual",
+              scanned: 7,
+              updated: 6,
+              failed: 0,
+              skipped: 0,
+              containers: [
+                {
+                  name: "worker-dev",
+                  image: "worker:dev",
+                  old_image_id: "1111aaaa",
+                  new_image_id: "2222bbbb",
+                  new_container_id: "bbbb11112222",
+                  result: "updated",
+                  error: null,
+                  live_state: "restarting",
+                  live_status: "Restarting (1) 5 seconds ago",
+                  live_health: null,
+                  needs_attention: true,
+                  currently_opted_in: true,
+                },
+              ],
+            },
+          ],
+          monitored_containers: [
+            {
+              id: "bbbb111122223333",
+              name: "worker-dev",
+              image: "worker:dev",
+              stack: "worker-stack",
+              state: "restarting",
+              status: "Restarting (1) 5 seconds ago",
+              health: null,
+              needs_attention: true,
+              updated_in_last_scan: true,
+            },
+          ],
           fetched_at: "2026-12-19T01:00:00Z",
           error: null,
         }}
@@ -266,9 +310,17 @@ describe("PortainerContainersPage", () => {
     await user.click(screen.getByRole("button", { name: "Open stack worker-stack" }));
     expect(onSelectStack).toHaveBeenCalledWith(7);
 
-    // Watchtower status bar + Auto-update badge + Check for Updates Now
+    // Watchtower status bar + expandable details + Auto-update badge + Check for Updates Now
     expect(screen.getByText("Auto-update")).toBeInTheDocument();
     expect(screen.getByText("Daily 4:00 AM PT")).toBeInTheDocument();
+    expect(screen.getByText("7 scanned")).toBeInTheDocument();
+    expect(screen.getByText("6 updated")).toBeInTheDocument();
+    expect(screen.getByText("1 post-update issue")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Toggle Watchtower details" }));
+    expect(screen.getByText("Last Update Run")).toBeInTheDocument();
+    expect(screen.getByText("Currently Monitored (1)")).toBeInTheDocument();
+    expect(screen.getByText("1111aaaa → 2222bbbb")).toBeInTheDocument();
+    expect(screen.getAllByText("Restarting (1) 5 seconds ago").length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: "Check for Updates Now" }));
     expect(screen.getByText(/Run Watchtower update check now\?/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Confirm" }));

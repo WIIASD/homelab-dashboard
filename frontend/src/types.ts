@@ -513,15 +513,61 @@ export interface WatchtowerMetrics {
   updated: number;
   failed: number;
   skipped: number;
+  restarted?: number;
+  restarted_total?: number;
   scans_total: number;
+  scans_failed_total?: number;
   scans_skipped_total: number;
+}
+
+export interface WatchtowerUpdatedContainer {
+  name: string;
+  image: string | null;
+  old_image_id: string | null;
+  new_image_id: string | null;
+  new_container_id: string | null;
+  result: "updated" | "failed";
+  error: string | null;
+  live_state: string | null;
+  live_status: string | null;
+  live_health: "healthy" | "unhealthy" | "starting" | null;
+  needs_attention: boolean;
+  currently_opted_in: boolean | null;
+}
+
+export interface WatchtowerSession {
+  completed_at: string | null;
+  trigger: "manual" | "scheduled";
+  scanned: number;
+  updated: number;
+  failed: number;
+  skipped: number;
+  containers: WatchtowerUpdatedContainer[];
+}
+
+export interface WatchtowerMonitoredContainer {
+  id: string;
+  name: string;
+  image: string;
+  stack: string | null;
+  state: string;
+  status: string;
+  health: "healthy" | "unhealthy" | "starting" | null;
+  needs_attention: boolean;
+  updated_in_last_scan: boolean;
 }
 
 export interface WatchtowerStatusResponse {
   configured: boolean;
   reachable: boolean;
   schedule: string | null;
+  version?: string | null;
+  next_run?: string | null;
+  last_run_at?: string | null;
+  post_update_attention?: number;
   metrics: WatchtowerMetrics | null;
+  recent_sessions?: WatchtowerSession[];
+  monitored_containers?: WatchtowerMonitoredContainer[];
   fetched_at: string | null;
   error: string | null;
 }

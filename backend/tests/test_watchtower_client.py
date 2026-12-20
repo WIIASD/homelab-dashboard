@@ -2,9 +2,11 @@ import httpx
 import pytest
 
 from app.config import Settings
+from app.models import ContainerLogLine
 from app.services.watchtower_client import (
     WatchtowerClient,
     WatchtowerClientError,
+    parse_watchtower_logs,
     parse_watchtower_metrics,
 )
 
@@ -15,7 +17,10 @@ watchtower_containers_scanned 7
 watchtower_containers_updated 2
 watchtower_containers_failed 0
 watchtower_containers_skipped 1
+watchtower_containers_restarted 1
+watchtower_containers_restarted_total 3
 watchtower_scans_total 5
+watchtower_scans_failed_total 1
 watchtower_scans_skipped_total 0
 """
 
@@ -26,8 +31,121 @@ def test_parse_watchtower_metrics() -> None:
     assert parsed.updated == 2
     assert parsed.failed == 0
     assert parsed.skipped == 1
+    assert parsed.restarted == 1
+    assert parsed.restarted_total == 3
     assert parsed.scans_total == 5
+    assert parsed.scans_failed_total == 1
     assert parsed.scans_skipped_total == 0
+
+
+def test_parse_watchtower_logs_sessions_and_errors() -> None:
+    lines = [
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:18:19Z",
+            message=(
+                'time=2026-12-19T15:18:19-08:00 level=info '
+                'msg="Watchtower 1.25.1 using Docker API v1.44"'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:18:19Z",
+            message=(
+                'time=2026-12-19T15:18:19-08:00 level=info '
+                'msg="Next scheduled run: 2026-12-20 04:00:00 PST in 12 hours 41 minutes"'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:21:03Z",
+            message=(
+                'time=2026-12-19T15:21:03-08:00 level=info msg=Success '
+                'method=GET path=/v1/metrics status=200'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:23:03Z",
+            message=(
+                'time=2026-12-19T15:23:03-08:00 level=info '
+                'msg="Received HTTP API update request" method=POST path=/v1/update'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:23:08Z",
+            message=(
+                'time=2026-12-19T15:23:08-08:00 level=info '
+                'msg="Found new image" container=hermes '
+                'image=demo/hermes:latest new_id=84c3891318a8'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:24:42Z",
+            message=(
+                'time=2026-12-19T15:24:42-08:00 level=info '
+                'msg="Started new container" container=hermes '
+                'image=demo/hermes:latest new_id=8eb2efafeb9b'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:24:48Z",
+            message=(
+                'time=2026-12-19T15:24:48-08:00 level=info '
+                'msg="Removing image" container_name=hermes '
+                'image_id=63e4d27e9aee image_name=demo/hermes:latest'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-19T23:24:49Z",
+            message=(
+                'time=2026-12-19T15:24:49-08:00 level=info '
+                'msg="Update session completed" failed=0 scanned=7 skipped=0 updated=1'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-20T04:00:05Z",
+            message=(
+                'time=2026-12-19T20:00:05-08:00 level=error '
+                'msg="Failed to pull image" container=broken error="manifest unknown"'
+            ),
+        ),
+        ContainerLogLine(
+            stream="stderr",
+            timestamp="2026-12-20T04:00:06Z",
+            message=(
+                'time=2026-12-19T20:00:06-08:00 level=info '
+                'msg="Update session completed" failed=1 scanned=5 skipped=0 updated=0'
+            ),
+        ),
+    ]
+    version, next_run, sessions = parse_watchtower_logs(lines)
+    assert version == "1.25.1"
+    assert next_run == "2026-12-20 04:00:00 PST"
+    assert len(sessions) == 2
+
+    # Newest first
+    latest = sessions[0]
+    assert latest.trigger == "scheduled"
+    assert latest.failed == 1
+    assert latest.containers[0].name == "broken"
+    assert latest.containers[0].result == "failed"
+    assert latest.containers[0].error == "manifest unknown"
+
+    prev = sessions[1]
+    assert prev.trigger == "manual"
+    assert prev.scanned == 7 and prev.updated == 1
+    hermes = prev.containers[0]
+    assert hermes.name == "hermes"
+    assert hermes.old_image_id == "63e4d27e9aee"
+    assert hermes.new_image_id == "84c3891318a8"
+    assert hermes.new_container_id == "8eb2efafeb9b"
+    assert hermes.result == "updated"
 
 
 async def test_watchtower_client_metrics_and_update() -> None:

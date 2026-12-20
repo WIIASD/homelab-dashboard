@@ -15,11 +15,13 @@ from app.models import (
     PortainerStackListResponse,
     StackRedeployResponse,
     StackSummaryCounts,
+    WatchtowerMonitoredContainer,
+    WatchtowerSession,
     WatchtowerStatusResponse,
     WatchtowerTriggerResponse,
 )
 from app.services.portainer_client import PortainerClientError
-from app.services.watchtower_client import WatchtowerClientError
+from app.services.watchtower_client import WatchtowerClientError, parse_watchtower_logs
 
 router = APIRouter(prefix="/portainer", tags=["portainer"])
 
@@ -204,11 +206,76 @@ async def get_watchtower_status(request: Request) -> WatchtowerStatusResponse:
             error=str(exc),
         )
 
+    version: str | None = None
+    next_run: str | None = None
+    last_run_at: str | None = None
+    post_update_attention = 0
+    recent_sessions: list[WatchtowerSession] = []
+    monitored_containers: list[WatchtowerMonitoredContainer] = []
+
+    portainer_client = request.app.state.portainer_client
+    if settings.portainer_configured:
+        try:
+            containers, _, _, _ = await portainer_client.list_containers()
+            by_name = {c.name: c for c in containers}
+            wt_container = by_name.get("watchtower")
+            if wt_container is not None:
+                log_lines, _ = await portainer_client.get_container_logs(
+                    wt_container.id, tail=2000, timestamps=True
+                )
+                version, next_run, recent_sessions = parse_watchtower_logs(log_lines)
+
+            for session in recent_sessions:
+                for item in session.containers:
+                    live = by_name.get(item.name)
+                    if live is not None:
+                        item.live_state = live.state
+                        item.live_status = live.status
+                        item.live_health = live.health
+                        item.needs_attention = live.needs_attention or live.state != "running"
+                        item.currently_opted_in = live.auto_update
+
+            if recent_sessions:
+                latest = recent_sessions[0]
+                last_run_at = latest.completed_at
+                post_update_attention = sum(
+                    1 for c in latest.containers if c.needs_attention or c.result == "failed"
+                )
+                last_updated_names = {c.name for c in latest.containers if c.result == "updated"}
+            else:
+                last_updated_names = set()
+
+            monitored_containers = [
+                WatchtowerMonitoredContainer(
+                    id=c.id,
+                    name=c.name,
+                    image=c.image,
+                    stack=c.stack,
+                    state=c.state,
+                    status=c.status,
+                    health=c.health,
+                    needs_attention=c.needs_attention,
+                    updated_in_last_scan=c.name in last_updated_names,
+                )
+                for c in sorted(
+                    (c for c in containers if c.auto_update),
+                    key=lambda item: item.name.lower(),
+                )
+            ]
+        except PortainerClientError:
+            pass
+
     return WatchtowerStatusResponse(
         configured=True,
         reachable=True,
         schedule=settings.watchtower_schedule,
+        version=version,
+        next_run=next_run,
+        last_run_at=last_run_at,
+        post_update_attention=post_update_attention,
         metrics=metrics,
+        recent_sessions=recent_sessions,
+        monitored_containers=monitored_containers,
         fetched_at=datetime.now(timezone.utc).isoformat(),
         error=None,
     )

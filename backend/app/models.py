@@ -542,15 +542,61 @@ class WatchtowerMetrics(BaseModel):
     updated: int = 0
     failed: int = 0
     skipped: int = 0
+    restarted: int = 0
+    restarted_total: int = 0
     scans_total: int = 0
+    scans_failed_total: int = 0
     scans_skipped_total: int = 0
+
+
+class WatchtowerUpdatedContainer(BaseModel):
+    name: str
+    image: str | None = None
+    old_image_id: str | None = None
+    new_image_id: str | None = None
+    new_container_id: str | None = None
+    result: Literal["updated", "failed"] = "updated"
+    error: str | None = None
+    live_state: str | None = None
+    live_status: str | None = None
+    live_health: Literal["healthy", "unhealthy", "starting"] | None = None
+    needs_attention: bool = False
+    currently_opted_in: bool | None = None
+
+
+class WatchtowerSession(BaseModel):
+    completed_at: str | None = None
+    trigger: Literal["manual", "scheduled"] = "scheduled"
+    scanned: int = 0
+    updated: int = 0
+    failed: int = 0
+    skipped: int = 0
+    containers: list[WatchtowerUpdatedContainer] = Field(default_factory=list)
+
+
+class WatchtowerMonitoredContainer(BaseModel):
+    id: str
+    name: str
+    image: str
+    stack: str | None = None
+    state: str
+    status: str
+    health: Literal["healthy", "unhealthy", "starting"] | None = None
+    needs_attention: bool = False
+    updated_in_last_scan: bool = False
 
 
 class WatchtowerStatusResponse(BaseModel):
     configured: bool
     reachable: bool = False
     schedule: str | None = None
+    version: str | None = None
+    next_run: str | None = None
+    last_run_at: str | None = None
+    post_update_attention: int = 0
     metrics: WatchtowerMetrics | None = None
+    recent_sessions: list[WatchtowerSession] = Field(default_factory=list)
+    monitored_containers: list[WatchtowerMonitoredContainer] = Field(default_factory=list)
     fetched_at: str | None = None
     error: str | None = None
 

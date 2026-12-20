@@ -1,22 +1,34 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 import httpx
 
 from app.config import Settings
-from app.models import WatchtowerMetrics
+from app.models import (
+    ContainerLogLine,
+    WatchtowerMetrics,
+    WatchtowerSession,
+    WatchtowerUpdatedContainer,
+)
 
 _METRIC_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"
 )
+_LOGFMT_RE = re.compile(r'([A-Za-z0-9_.-]+)=(?:"((?:\\.|[^"\\])*)"|(\S+))')
+_VERSION_RE = re.compile(r"^Watchtower\s+([^\s]+)")
+_NEXT_RUN_RE = re.compile(r"^Next scheduled run:\s+(.+?)(?:\s+in\s+.+)?$")
 
 _METRIC_FIELD_MAP = {
     "watchtower_containers_scanned": "scanned",
     "watchtower_containers_updated": "updated",
     "watchtower_containers_failed": "failed",
     "watchtower_containers_skipped": "skipped",
+    "watchtower_containers_restarted": "restarted",
+    "watchtower_containers_restarted_total": "restarted_total",
     "watchtower_scans_total": "scans_total",
+    "watchtower_scans_failed_total": "scans_failed_total",
     "watchtower_scans_skipped_total": "scans_skipped_total",
 }
 
@@ -47,6 +59,125 @@ def parse_watchtower_metrics(text: str) -> WatchtowerMetrics:
         except ValueError:
             continue
     return WatchtowerMetrics(**values)
+
+
+def parse_logfmt(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for match in _LOGFMT_RE.finditer(text):
+        key, quoted_val, bare_val = match.groups()
+        if quoted_val is not None:
+            fields[key] = quoted_val.replace('\\"', '"').replace("\\\\", "\\")
+        else:
+            fields[key] = bare_val or ""
+    return fields
+
+
+def _safe_int(raw: str | None) -> int:
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
+def parse_watchtower_logs(
+    lines: list[ContainerLogLine], max_sessions: int = 5
+) -> tuple[str | None, str | None, list[WatchtowerSession]]:
+    version: str | None = None
+    next_run: str | None = None
+    sessions: list[WatchtowerSession] = []
+
+    pending_trigger: Literal["manual", "scheduled"] = "scheduled"
+    pending_containers: dict[str, WatchtowerUpdatedContainer] = {}
+
+    for line in lines:
+        fields = parse_logfmt(line.message)
+        if not fields:
+            continue
+        if fields.get("path") == "/v1/metrics":
+            continue
+
+        msg = fields.get("msg", "")
+        level = fields.get("level", "").lower()
+
+        ver_match = _VERSION_RE.match(msg)
+        if ver_match:
+            version = ver_match.group(1)
+            continue
+
+        next_match = _NEXT_RUN_RE.match(msg)
+        if next_match:
+            next_run = next_match.group(1).strip()
+            continue
+
+        if msg == "Received HTTP API update request":
+            pending_trigger = "manual"
+            continue
+
+        if msg == "Found new image":
+            cname = fields.get("container")
+            if cname:
+                entry = pending_containers.get(cname) or WatchtowerUpdatedContainer(name=cname)
+                if fields.get("image"):
+                    entry.image = fields["image"]
+                if fields.get("new_id"):
+                    entry.new_image_id = fields["new_id"]
+                pending_containers[cname] = entry
+            continue
+
+        if msg == "Started new container":
+            cname = fields.get("container")
+            if cname:
+                entry = pending_containers.get(cname) or WatchtowerUpdatedContainer(name=cname)
+                if fields.get("image"):
+                    entry.image = fields["image"]
+                if fields.get("new_id"):
+                    entry.new_container_id = fields["new_id"]
+                entry.result = "updated"
+                pending_containers[cname] = entry
+            continue
+
+        if msg == "Removing image":
+            cname = fields.get("container_name") or fields.get("container")
+            if cname:
+                entry = pending_containers.get(cname) or WatchtowerUpdatedContainer(name=cname)
+                if fields.get("image_id"):
+                    entry.old_image_id = fields["image_id"]
+                if not entry.image and fields.get("image_name"):
+                    entry.image = fields["image_name"]
+                pending_containers[cname] = entry
+            continue
+
+        if level == "error":
+            cname = fields.get("container") or fields.get("container_name")
+            if cname:
+                entry = pending_containers.get(cname) or WatchtowerUpdatedContainer(name=cname)
+                if fields.get("image") and not entry.image:
+                    entry.image = fields["image"]
+                entry.result = "failed"
+                entry.error = fields.get("error") or msg
+                pending_containers[cname] = entry
+            continue
+
+        if msg == "Update session completed":
+            ordered = sorted(pending_containers.values(), key=lambda c: c.name.lower())
+            sessions.append(
+                WatchtowerSession(
+                    completed_at=line.timestamp or fields.get("time"),
+                    trigger=pending_trigger,
+                    scanned=_safe_int(fields.get("scanned")),
+                    updated=_safe_int(fields.get("updated")),
+                    failed=_safe_int(fields.get("failed")),
+                    skipped=_safe_int(fields.get("skipped")),
+                    containers=ordered,
+                )
+            )
+            pending_trigger = "scheduled"
+            pending_containers = {}
+
+    recent = list(reversed(sessions[-max_sessions:]))
+    return version, next_run, recent
 
 
 class WatchtowerClient:
