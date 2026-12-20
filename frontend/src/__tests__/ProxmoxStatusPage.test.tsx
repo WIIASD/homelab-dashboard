@@ -68,6 +68,7 @@ vi.mock("../api", async () => {
           serial: null,
           wearout: null,
           used: null,
+          temperature_c: 27,
         },
       ],
       web_url: "https://pve.example.local/#v1:0:=node/pve1",
@@ -197,6 +198,9 @@ const sampleNodes: ProxmoxNode[] = [
     uptime: 90000,
     loadavg: ["0.40", "0.29", "0.23"],
     pve_version: "pve-manager/8.1.4",
+    disk_temperatures: [
+      { devpath: "/dev/nvme0n1", model: "NVMe SSD", type: "nvme", temperature_c: 27 },
+    ],
   },
 ];
 
@@ -269,6 +273,8 @@ describe("ProxmoxStatusPage", () => {
       "href",
       "https://pve.example.local",
     );
+    expect(screen.getByText("nvme0n1")).toBeInTheDocument();
+    expect(screen.getByText("27°C")).toBeInTheDocument();
 
     await user.click(screen.getByRole("heading", { name: "pve1" }));
     expect(onSelect).toHaveBeenCalledWith({ kind: "node", node: "pve1" });
@@ -296,6 +302,7 @@ describe("ProxmoxStatusPage", () => {
       expect(screen.getByText("local-lvm")).toBeInTheDocument();
     });
     expect(screen.getByText("/dev/nvme0n1")).toBeInTheDocument();
+    expect(screen.getByText("27 °C")).toBeInTheDocument();
     expect(screen.getByText("vmbr0")).toBeInTheDocument();
 
     rerender(

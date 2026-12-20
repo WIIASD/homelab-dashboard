@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 
 from app.config import Settings
 from app.models import (
+    DiskTemperature,
     ProxmoxConfigDevice,
     ProxmoxGuest,
     ProxmoxGuestDetailResponse,
@@ -26,6 +29,47 @@ _DISK_KEY_RE = re.compile(
 )
 _NET_KEY_RE = re.compile(r"^net\d+$")
 _PASSTHROUGH_KEY_RE = re.compile(r"^(hostpci\d+|usb\d+)$")
+_SMART_CACHE_TTL_SECONDS = 120.0
+_SMART_ATTR_TEMP_RE = re.compile(r"^\s*(-?\d+)")
+_SMART_TEXT_TEMP_RE = re.compile(
+    r"(?im)^\s*Temperature(?:\s+Sensor\s+1)?\s*:\s*(-?\d+)\s*Celsius\b"
+)
+
+
+def parse_smart_temperature_c(raw: dict[str, Any] | None) -> int | None:
+    """Extract disk temperature in Celsius from Proxmox /disks/smart output."""
+    if not isinstance(raw, dict):
+        return None
+
+    attrs = raw.get("attributes")
+    if isinstance(attrs, list):
+        preferred: list[dict[str, Any]] = []
+        fallback: list[dict[str, Any]] = []
+        for entry in attrs:
+            if not isinstance(entry, dict):
+                continue
+            attr_id = entry.get("id")
+            name = str(entry.get("name") or "").lower()
+            if attr_id in (194, 190):
+                preferred.append(entry)
+            elif "temperature" in name:
+                fallback.append(entry)
+        for entry in preferred + fallback:
+            match = _SMART_ATTR_TEMP_RE.match(str(entry.get("raw") or ""))
+            if match:
+                val = int(match.group(1))
+                if -20 <= val <= 150:
+                    return val
+
+    text = raw.get("text")
+    if isinstance(text, str):
+        match = _SMART_TEXT_TEMP_RE.search(text)
+        if match:
+            val = int(match.group(1))
+            if -20 <= val <= 150:
+                return val
+
+    return None
 
 
 class ProxmoxClientError(Exception):
@@ -239,6 +283,9 @@ class ProxmoxClient:
         self._cached: tuple[list[ProxmoxNode], list[ProxmoxGuest]] | None = None
         self._cached_at_monotonic: float = 0.0
         self._cached_at_iso: str | None = None
+        self._smart_cache: dict[
+            str, tuple[float, list[DiskTemperature], dict[str, int | None]]
+        ] = {}
 
     @property
     def web_url(self) -> str | None:
@@ -305,6 +352,47 @@ class ProxmoxClient:
             raise ProxmoxClientError("Unexpected response format from Proxmox API")
         return [r for r in resources if isinstance(r, dict)]
 
+    async def _get_node_disk_temps(
+        self,
+        client: httpx.AsyncClient,
+        node: str,
+        disks: list[ProxmoxPhysicalDisk] | None = None,
+    ) -> tuple[list[DiskTemperature], dict[str, int | None]]:
+        cached = self._smart_cache.get(node)
+        if cached is not None and (time.monotonic() - cached[0]) < _SMART_CACHE_TTL_SECONDS:
+            return list(cached[1]), dict(cached[2])
+
+        resolved_disks = disks
+        if resolved_disks is None:
+            disks_raw = await self._fetch_optional_data(client, f"/nodes/{node}/disks/list")
+            resolved_disks = _normalize_disks(disks_raw) if isinstance(disks_raw, list) else []
+
+        with_paths = [d for d in resolved_disks if d.devpath]
+
+        async def fetch_one(disk: ProxmoxPhysicalDisk) -> tuple[str, int | None]:
+            encoded = quote(disk.devpath, safe="")
+            smart_raw = await self._fetch_optional_data(
+                client, f"/nodes/{node}/disks/smart?disk={encoded}"
+            )
+            return disk.devpath, parse_smart_temperature_c(
+                smart_raw if isinstance(smart_raw, dict) else None
+            )
+
+        results = await asyncio.gather(*(fetch_one(d) for d in with_paths))
+        temp_by_dev: dict[str, int | None] = dict(results)
+        summary = [
+            DiskTemperature(
+                devpath=d.devpath,
+                model=d.model,
+                type=d.type,
+                temperature_c=temp_by_dev[d.devpath],  # type: ignore[arg-type]
+            )
+            for d in with_paths
+            if temp_by_dev.get(d.devpath) is not None
+        ]
+        self._smart_cache[node] = (time.monotonic(), summary, temp_by_dev)
+        return list(summary), dict(temp_by_dev)
+
     async def get_overview(
         self, refresh: bool = False
     ) -> tuple[list[ProxmoxNode], list[ProxmoxGuest], bool, str]:
@@ -333,11 +421,19 @@ class ProxmoxClient:
             nodes: list[ProxmoxNode] = []
             for raw_node in raw_nodes:
                 detail: dict[str, Any] | None = None
+                disk_temps: list[DiskTemperature] = []
                 node_name = str(raw_node.get("node") or "")
                 if node_name and raw_node.get("status") == "online":
-                    maybe = await self._fetch_optional_data(client, f"/nodes/{node_name}/status")
+                    maybe, temps_res = await asyncio.gather(
+                        self._fetch_optional_data(client, f"/nodes/{node_name}/status"),
+                        self._get_node_disk_temps(client, node_name),
+                    )
                     detail = maybe if isinstance(maybe, dict) else None
-                nodes.append(_normalize_node(raw_node, detail, web_base=self.web_url))
+                    disk_temps = temps_res[0]
+                node_model = _normalize_node(raw_node, detail, web_base=self.web_url)
+                if disk_temps:
+                    node_model = node_model.model_copy(update={"disk_temperatures": disk_temps})
+                nodes.append(node_model)
 
         nodes.sort(key=lambda n: n.node.lower())
         guests = [_normalize_guest(r, web_base=self.web_url) for r in raw_guests]
@@ -366,10 +462,17 @@ class ProxmoxClient:
             storage_raw = await self._fetch_optional_data(client, f"/nodes/{node}/storage")
             network_raw = await self._fetch_optional_data(client, f"/nodes/{node}/network")
             disks_raw = await self._fetch_optional_data(client, f"/nodes/{node}/disks/list")
+            disks = _normalize_disks(disks_raw) if isinstance(disks_raw, list) else []
+            disk_temps, temp_by_dev = await self._get_node_disk_temps(client, node, disks=disks)
 
         detail_dict = status_raw if isinstance(status_raw, dict) else {}
         cpuinfo = detail_dict.get("cpuinfo") if isinstance(detail_dict.get("cpuinfo"), dict) else {}
         node_model = _normalize_node(raw_node, detail_dict, web_base=self.web_url)
+        if disk_temps:
+            node_model = node_model.model_copy(update={"disk_temperatures": disk_temps})
+        enriched_disks = [
+            d.model_copy(update={"temperature_c": temp_by_dev.get(d.devpath)}) for d in disks
+        ]
 
         return ProxmoxNodeDetailResponse(
             node=node_model,
@@ -378,7 +481,7 @@ class ProxmoxClient:
             cpu_mhz=str(cpuinfo["mhz"]) if cpuinfo.get("mhz") is not None else None,
             storage=_normalize_storage(storage_raw) if isinstance(storage_raw, list) else [],
             networks=_normalize_networks(network_raw) if isinstance(network_raw, list) else [],
-            disks=_normalize_disks(disks_raw) if isinstance(disks_raw, list) else [],
+            disks=enriched_disks,
             web_url=node_model.web_url,
             fetched_at=datetime.now(timezone.utc).isoformat(),
         )

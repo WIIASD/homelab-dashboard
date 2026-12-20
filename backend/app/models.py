@@ -202,6 +202,13 @@ class UpdateActionItemRequest(BaseModel):
     labels: list[str] | None = None
 
 
+class DiskTemperature(BaseModel):
+    devpath: str
+    model: str | None = None
+    type: str = "unknown"
+    temperature_c: int
+
+
 class ProxmoxNode(BaseModel):
     node: str
     status: str
@@ -221,6 +228,7 @@ class ProxmoxNode(BaseModel):
     loadavg: list[str] = Field(default_factory=list)
     pve_version: str | None = None
     web_url: str | None = None
+    disk_temperatures: list[DiskTemperature] = Field(default_factory=list)
 
 
 class MemoryBreakdown(BaseModel):
@@ -357,6 +365,7 @@ class ProxmoxPhysicalDisk(BaseModel):
     serial: str | None = None
     wearout: str | None = None
     used: str | None = None
+    temperature_c: int | None = None
 
 
 class ProxmoxNodeDetailResponse(BaseModel):
