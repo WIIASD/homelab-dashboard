@@ -8,9 +8,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from app.models import (
     ContainerActionResponse,
     ContainerLogsResponse,
+    ContainerResourceStats,
     ContainerSummary,
     PortainerContainerInspectResponse,
     PortainerContainerListResponse,
+    PortainerContainerStatsListResponse,
     PortainerStackDetailResponse,
     PortainerStackListResponse,
     StackRedeployResponse,
@@ -60,6 +62,53 @@ async def list_containers(request: Request) -> PortainerContainerListResponse:
         configured=True,
         error=None,
     )
+
+
+@router.get("/containers/stats", response_model=PortainerContainerStatsListResponse)
+async def list_container_stats(
+    request: Request,
+    refresh: bool = Query(default=False),
+) -> PortainerContainerStatsListResponse:
+    settings = request.app.state.settings
+    client = request.app.state.portainer_client
+
+    if not settings.portainer_configured:
+        return PortainerContainerStatsListResponse(
+            configured=False,
+            error="Portainer API is not configured. Set PORTAINER_URL and PORTAINER_API_KEY.",
+        )
+
+    try:
+        items, cached, fetched_at = await client.get_all_container_stats(force_refresh=refresh)
+    except PortainerClientError as exc:
+        return PortainerContainerStatsListResponse(
+            configured=True,
+            error=str(exc),
+        )
+
+    total_cpu = round(sum(s.cpu_percent for s in items.values()), 2)
+    total_mem = sum(s.memory_used_bytes for s in items.values())
+    return PortainerContainerStatsListResponse(
+        items=items,
+        total_cpu_percent=total_cpu,
+        total_memory_used_bytes=total_mem,
+        cached=cached,
+        fetched_at=fetched_at,
+        configured=True,
+        error=None,
+    )
+
+
+@router.get("/containers/{container_id}/stats", response_model=ContainerResourceStats)
+async def get_container_stats(
+    container_id: str,
+    request: Request,
+) -> ContainerResourceStats:
+    client = request.app.state.portainer_client
+    try:
+        return await client.get_container_stats(container_id=container_id)
+    except PortainerClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.get("/containers/{container_id}/logs", response_model=ContainerLogsResponse)

@@ -7,6 +7,7 @@ from app.services.portainer_client import (
     PortainerClientError,
     demux_docker_logs,
     parse_compose_services,
+    parse_docker_stats,
     redact_compose_yaml,
 )
 
@@ -447,4 +448,180 @@ async def test_portainer_client_redeploy_stack_preserves_env() -> None:
 
     with pytest.raises(PortainerClientError) as exc_nf:
         await client.redeploy_stack(404)
+    assert exc_nf.value.status_code == 404
+
+
+def test_parse_docker_stats_cgroup_v2_v1_and_edge_cases() -> None:
+    raw_v2 = {
+        "name": "/demo-app",
+        "read": "2026-12-20T11:00:00Z",
+        "cpu_stats": {
+            "cpu_usage": {"total_usage": 200_000_000},
+            "system_cpu_usage": 10_000_000_000,
+            "online_cpus": 4,
+        },
+        "precpu_stats": {
+            "cpu_usage": {"total_usage": 100_000_000},
+            "system_cpu_usage": 6_000_000_000,
+        },
+        "memory_stats": {
+            "usage": 100_000_000,
+            "limit": 1_000_000_000,
+            "stats": {"inactive_file": 20_000_000},
+        },
+        "networks": {
+            "eth0": {"rx_bytes": 1000, "tx_bytes": 500},
+            "eth1": {"rx_bytes": 250, "tx_bytes": 750},
+        },
+        "blkio_stats": {
+            "io_service_bytes_recursive": [
+                {"op": "read", "value": 4096},
+                {"op": "write", "value": 2048},
+            ]
+        },
+        "pids_stats": {"current": 12},
+    }
+    stats_v2 = parse_docker_stats("cid-1", raw_v2)
+    assert stats_v2.name == "demo-app"
+    # (100M / 4B) * 4 * 100 = 10.0%
+    assert stats_v2.cpu_percent == 10.0
+    assert stats_v2.online_cpus == 4
+    assert stats_v2.memory_used_bytes == 80_000_000
+    assert stats_v2.memory_cache_bytes == 20_000_000
+    assert stats_v2.memory_percent == 8.0
+    assert stats_v2.network_rx_bytes == 1250
+    assert stats_v2.network_tx_bytes == 1250
+    assert stats_v2.block_read_bytes == 4096
+    assert stats_v2.block_write_bytes == 2048
+    assert stats_v2.pids == 12
+
+    # cgroup v1 (total_inactive_file + capitalized Read/Write + percpu_usage fallback)
+    raw_v1 = {
+        "cpu_stats": {
+            "cpu_usage": {"total_usage": 300, "percpu_usage": [100, 200]},
+            "system_cpu_usage": 2000,
+        },
+        "precpu_stats": {
+            "cpu_usage": {"total_usage": 100},
+            "system_cpu_usage": 1000,
+        },
+        "memory_stats": {
+            "usage": 500,
+            "limit": 1000,
+            "stats": {"total_inactive_file": 100, "inactive_file": 50},
+        },
+        "blkio_stats": {
+            "io_service_bytes_recursive": [
+                {"op": "Read", "value": 10},
+                {"op": "Write", "value": 20},
+            ]
+        },
+    }
+    stats_v1 = parse_docker_stats("cid-2", raw_v1, name="legacy")
+    assert stats_v1.name == "legacy"
+    assert stats_v1.online_cpus == 2
+    assert stats_v1.cpu_percent == 40.0
+    assert stats_v1.memory_used_bytes == 400
+    assert stats_v1.memory_cache_bytes == 100
+    assert stats_v1.block_read_bytes == 10
+    assert stats_v1.block_write_bytes == 20
+    assert stats_v1.pids is None
+
+    # Zero-delta & missing fields
+    empty_stats = parse_docker_stats("cid-3", {"networks": None, "blkio_stats": None})
+    assert empty_stats.cpu_percent == 0.0
+    assert empty_stats.memory_used_bytes == 0
+    assert empty_stats.network_rx_bytes == 0
+    assert empty_stats.block_read_bytes == 0
+
+
+async def test_portainer_client_container_stats_cache_and_errors() -> None:
+    stats_calls: list[str] = []
+
+    sample_stats = {
+        "cpu_stats": {
+            "cpu_usage": {"total_usage": 200_000_000},
+            "system_cpu_usage": 10_000_000_000,
+            "online_cpus": 8,
+        },
+        "precpu_stats": {
+            "cpu_usage": {"total_usage": 100_000_000},
+            "system_cpu_usage": 6_000_000_000,
+        },
+        "memory_stats": {
+            "usage": 70_000_000,
+            "limit": 1_000_000_000,
+            "stats": {"inactive_file": 10_000_000},
+        },
+        "pids_stats": {"current": 6},
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/endpoints/2/docker/containers/json":
+            return httpx.Response(
+                200,
+                json=[
+                    {"Id": "run-1", "Names": ["/app"], "Image": "app:1", "State": "running"},
+                    {"Id": "run-gone", "Names": ["/gone"], "Image": "g:1", "State": "running"},
+                    {"Id": "stop-1", "Names": ["/stop"], "Image": "s:1", "State": "exited"},
+                ],
+            )
+        if request.url.path == "/api/endpoints/2/docker/containers/run-1/stats":
+            assert request.url.params["stream"] == "false"
+            stats_calls.append("run-1")
+            return httpx.Response(200, json=sample_stats)
+        if request.url.path == "/api/endpoints/2/docker/containers/run-gone/stats":
+            stats_calls.append("run-gone")
+            return httpx.Response(404)
+        if request.url.path == "/api/endpoints/2/docker/containers/stop-1/stats":
+            stats_calls.append("stop-1")
+            return httpx.Response(200, json=sample_stats)
+        if request.url.path == "/api/endpoints/2/docker/containers/run-1/restart":
+            return httpx.Response(204)
+        if request.url.path == "/api/endpoints/2/docker/containers/missing/stats":
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    settings = Settings(
+        portainer_url="https://port.example.local",
+        portainer_api_key="ptr-key",
+        portainer_endpoint_id=2,
+        portainer_stats_cache_ttl_seconds=60,
+    )
+    client = PortainerClient(settings, transport=httpx.MockTransport(handler))
+
+    items, cached, _ = await client.get_all_container_stats()
+    assert cached is False
+    assert list(items.keys()) == ["run-1"]
+    assert "stop-1" not in stats_calls
+    assert items["run-1"].cpu_percent == 20.0
+    assert items["run-1"].memory_used_bytes == 60_000_000
+
+    # Second call uses TTL cache
+    items2, cached2, _ = await client.get_all_container_stats()
+    assert cached2 is True
+    assert items2["run-1"].memory_used_bytes == 60_000_000
+    assert stats_calls.count("run-1") == 1
+
+    # force_refresh bypasses cache
+    _, cached3, _ = await client.get_all_container_stats(force_refresh=True)
+    assert cached3 is False
+    assert stats_calls.count("run-1") == 2
+
+    # Action invalidates cache
+    await client.perform_container_action("run-1", "restart")
+    _, cached4, _ = await client.get_all_container_stats()
+    assert cached4 is False
+    assert stats_calls.count("run-1") == 3
+
+    # Single-container stats
+    single = await client.get_container_stats("run-1")
+    assert single.cpu_percent == 20.0
+
+    with pytest.raises(PortainerClientError) as exc_bad:
+        await client.get_container_stats("bad$id")
+    assert exc_bad.value.status_code == 400
+
+    with pytest.raises(PortainerClientError) as exc_nf:
+        await client.get_container_stats("missing")
     assert exc_nf.value.status_code == 404

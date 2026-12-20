@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Literal
 from urllib.parse import quote
@@ -14,6 +16,7 @@ from app.models import (
     ContainerLogLine,
     ContainerMount,
     ContainerPort,
+    ContainerResourceStats,
     ContainerSummary,
     PortainerContainer,
     PortainerContainerInspectResponse,
@@ -501,6 +504,112 @@ def _normalize_stack_summary(
     )
 
 
+def parse_docker_stats(
+    container_id: str,
+    raw: dict[str, Any],
+    name: str | None = None,
+) -> ContainerResourceStats:
+    """Parse Docker Engine /containers/{id}/stats JSON (cgroup v1 and v2)."""
+    cpu_stats = raw.get("cpu_stats") if isinstance(raw.get("cpu_stats"), dict) else {}
+    precpu_stats = raw.get("precpu_stats") if isinstance(raw.get("precpu_stats"), dict) else {}
+    cpu_usage = (
+        cpu_stats.get("cpu_usage") if isinstance(cpu_stats.get("cpu_usage"), dict) else {}
+    )
+    precpu_usage = (
+        precpu_stats.get("cpu_usage") if isinstance(precpu_stats.get("cpu_usage"), dict) else {}
+    )
+
+    total_usage = int(cpu_usage.get("total_usage") or 0)
+    pre_total_usage = int(precpu_usage.get("total_usage") or 0)
+    sys_usage = int(cpu_stats.get("system_cpu_usage") or 0)
+    pre_sys_usage = int(precpu_stats.get("system_cpu_usage") or 0)
+
+    percpu = cpu_usage.get("percpu_usage")
+    online_cpus_raw = cpu_stats.get("online_cpus")
+    if isinstance(online_cpus_raw, (int, float)) and int(online_cpus_raw) > 0:
+        online_cpus = int(online_cpus_raw)
+    elif isinstance(percpu, list) and len(percpu) > 0:
+        online_cpus = len(percpu)
+    else:
+        online_cpus = 1
+
+    cpu_delta = total_usage - pre_total_usage
+    system_delta = sys_usage - pre_sys_usage
+    if cpu_delta > 0 and system_delta > 0:
+        cpu_percent = round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
+    else:
+        cpu_percent = 0.0
+
+    mem = raw.get("memory_stats") if isinstance(raw.get("memory_stats"), dict) else {}
+    mem_usage = max(0, int(mem.get("usage") or 0))
+    mem_limit = max(0, int(mem.get("limit") or 0))
+    mem_detail = mem.get("stats") if isinstance(mem.get("stats"), dict) else {}
+
+    if "total_inactive_file" in mem_detail and mem_detail.get("total_inactive_file") is not None:
+        raw_cache = int(mem_detail["total_inactive_file"] or 0)
+    elif "inactive_file" in mem_detail and mem_detail.get("inactive_file") is not None:
+        raw_cache = int(mem_detail["inactive_file"] or 0)
+    elif "cache" in mem_detail and mem_detail.get("cache") is not None:
+        raw_cache = int(mem_detail["cache"] or 0)
+    else:
+        raw_cache = 0
+
+    cache_bytes = max(0, min(mem_usage, raw_cache))
+    used_bytes = max(0, mem_usage - cache_bytes)
+    mem_percent = round((used_bytes / mem_limit) * 100.0, 2) if mem_limit > 0 else 0.0
+
+    rx_bytes = 0
+    tx_bytes = 0
+    networks = raw.get("networks")
+    if isinstance(networks, dict):
+        for iface in networks.values():
+            if not isinstance(iface, dict):
+                continue
+            rx_bytes += max(0, int(iface.get("rx_bytes") or 0))
+            tx_bytes += max(0, int(iface.get("tx_bytes") or 0))
+
+    block_read = 0
+    block_write = 0
+    blkio = raw.get("blkio_stats") if isinstance(raw.get("blkio_stats"), dict) else {}
+    io_entries = blkio.get("io_service_bytes_recursive")
+    if isinstance(io_entries, list):
+        for entry in io_entries:
+            if not isinstance(entry, dict):
+                continue
+            op = str(entry.get("op") or "").lower()
+            val = max(0, int(entry.get("value") or 0))
+            if op == "read":
+                block_read += val
+            elif op == "write":
+                block_write += val
+
+    pids_stats = raw.get("pids_stats") if isinstance(raw.get("pids_stats"), dict) else {}
+    pids_raw = pids_stats.get("current")
+    pids = int(pids_raw) if isinstance(pids_raw, (int, float)) else None
+
+    raw_name = raw.get("name")
+    resolved_name = name or (str(raw_name).lstrip("/") if raw_name else None)
+    read_at = str(raw["read"]) if raw.get("read") else None
+
+    return ContainerResourceStats(
+        id=container_id,
+        name=resolved_name,
+        cpu_percent=cpu_percent,
+        online_cpus=online_cpus,
+        memory_used_bytes=used_bytes,
+        memory_cache_bytes=cache_bytes,
+        memory_total_bytes=mem_usage,
+        memory_limit_bytes=mem_limit,
+        memory_percent=mem_percent,
+        network_rx_bytes=rx_bytes,
+        network_tx_bytes=tx_bytes,
+        block_read_bytes=block_read,
+        block_write_bytes=block_write,
+        pids=pids,
+        read_at=read_at,
+    )
+
+
 class PortainerClient:
     def __init__(
         self,
@@ -510,6 +619,8 @@ class PortainerClient:
         self.settings = settings
         self._transport = transport
         self._endpoint_id: int | None = settings.portainer_endpoint_id
+        self._stats_cache: tuple[float, dict[str, ContainerResourceStats], str] | None = None
+        self._stats_lock = asyncio.Lock()
 
     @property
     def web_url(self) -> str | None:
@@ -652,6 +763,103 @@ class PortainerClient:
 
         return demux_docker_logs(resp.content, has_timestamps=timestamps), clamped_tail
 
+    async def get_all_container_stats(
+        self, force_refresh: bool = False
+    ) -> tuple[dict[str, ContainerResourceStats], bool, str]:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        ttl = self.settings.portainer_stats_cache_ttl_seconds
+        async with self._stats_lock:
+            if not force_refresh and self._stats_cache is not None and ttl > 0:
+                cached_ts, cached_items, cached_at = self._stats_cache
+                if (time.monotonic() - cached_ts) < ttl:
+                    return cached_items, True, cached_at
+
+            limits = httpx.Limits(max_connections=24, max_keepalive_connections=16)
+            async with httpx.AsyncClient(
+                verify=self.settings.portainer_verify_ssl,
+                timeout=15.0,
+                limits=limits,
+                transport=self._transport,
+            ) as client:
+                endpoint_id = await self._resolve_endpoint_id(client)
+                containers = await self._fetch_containers_raw(client, endpoint_id)
+                running = [c for c in containers if c.state == "running"]
+
+                semaphore = asyncio.Semaphore(16)
+
+                async def fetch_one(
+                    ctr: PortainerContainer,
+                ) -> tuple[str, ContainerResourceStats] | None:
+                    async with semaphore:
+                        try:
+                            resp = await client.get(
+                                f"{self.settings.portainer_url}/api/endpoints/{endpoint_id}"
+                                f"/docker/containers/{ctr.id}/stats",
+                                params={"stream": "false"},
+                                headers=self._headers(),
+                            )
+                        except httpx.HTTPError:
+                            return None
+                        if resp.status_code != 200:
+                            return None
+                        try:
+                            raw = resp.json()
+                        except ValueError:
+                            return None
+                        if not isinstance(raw, dict):
+                            return None
+                        return ctr.id, parse_docker_stats(ctr.id, raw, name=ctr.name)
+
+                results = await asyncio.gather(*(fetch_one(c) for c in running))
+
+            items = {cid: stats for res in results if res is not None for cid, stats in [res]}
+            fetched_at = datetime.now(timezone.utc).isoformat()
+            self._stats_cache = (time.monotonic(), items, fetched_at)
+            return items, False, fetched_at
+
+    async def get_container_stats(self, container_id: str) -> ContainerResourceStats:
+        if not self.settings.portainer_configured or not self.settings.portainer_url:
+            raise PortainerClientError("Portainer API credentials are not configured", 503)
+
+        if not _CONTAINER_ID_RE.match(container_id):
+            raise PortainerClientError("Invalid container identifier", 400)
+
+        async with self._build_client() as client:
+            endpoint_id = await self._resolve_endpoint_id(client)
+            try:
+                resp = await client.get(
+                    f"{self.settings.portainer_url}/api/endpoints/{endpoint_id}"
+                    f"/docker/containers/{container_id}/stats",
+                    params={"stream": "false"},
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PortainerClientError(
+                    f"Unable to reach Portainer at {self.settings.portainer_url}"
+                ) from exc
+
+        if resp.status_code == 404:
+            raise PortainerClientError(f"Container '{container_id}' not found", 404)
+        if resp.status_code in (401, 403):
+            raise PortainerClientError("Portainer API authentication failed", 502)
+        if resp.status_code >= 400:
+            raise PortainerClientError(
+                f"Portainer container stats request failed (HTTP {resp.status_code})", 502
+            )
+
+        raw = resp.json()
+        if not isinstance(raw, dict):
+            raise PortainerClientError("Unexpected response format from Portainer stats API")
+
+        stats = parse_docker_stats(container_id, raw)
+        if self._stats_cache is not None:
+            cached_ts, cached_items, cached_at = self._stats_cache
+            cached_items[container_id] = stats
+            self._stats_cache = (cached_ts, cached_items, cached_at)
+        return stats
+
     async def perform_container_action(
         self,
         container_id: str,
@@ -684,9 +892,11 @@ class PortainerClient:
                 ) from exc
 
         if resp.status_code == 204:
+            self._stats_cache = None
             past = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
             return f"Container {past}."
         if resp.status_code == 304:
+            self._stats_cache = None
             return f"Container is already in the requested state for '{action}'."
         if resp.status_code == 404:
             raise PortainerClientError(f"Container '{container_id}' not found", 404)

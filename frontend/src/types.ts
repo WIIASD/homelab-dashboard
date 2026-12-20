@@ -438,6 +438,34 @@ export interface ContainerActionResponse {
   message: string;
 }
 
+export interface ContainerResourceStats {
+  id: string;
+  name: string | null;
+  cpu_percent: number;
+  online_cpus: number;
+  memory_used_bytes: number;
+  memory_cache_bytes: number;
+  memory_total_bytes: number;
+  memory_limit_bytes: number;
+  memory_percent: number;
+  network_rx_bytes: number;
+  network_tx_bytes: number;
+  block_read_bytes: number;
+  block_write_bytes: number;
+  pids: number | null;
+  read_at: string | null;
+}
+
+export interface PortainerContainerStatsListResponse {
+  items: Record<string, ContainerResourceStats>;
+  total_cpu_percent: number;
+  total_memory_used_bytes: number;
+  cached: boolean;
+  fetched_at: string | null;
+  configured: boolean;
+  error: string | null;
+}
+
 export interface ContainerMount {
   type: string;
   source: string;
