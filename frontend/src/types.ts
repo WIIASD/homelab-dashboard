@@ -15,6 +15,16 @@ export interface HealthResponse {
   watchtower?: IntegrationStatus | null;
 }
 
+export interface AuthStatusResponse {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  username?: string | null;
+  auth_method?: string | null;
+  password_login_enabled: boolean;
+  read_only: boolean;
+  csrf_token?: string | null;
+}
+
 export interface ProxyHost {
   id: number;
   domain_names: string[];

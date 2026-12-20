@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 
 def parse_env_file(path: str | Path | None) -> dict[str, str]:
@@ -49,6 +50,37 @@ def _parse_bool(val: str | None, default: bool = True) -> bool:
     if val is None:
         return default
     return val.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _parse_optional_bool(val: str | None) -> bool | None:
+    if val is None or val.strip() == "":
+        return None
+    lowered = val.strip().lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _normalize_origin_value(raw: str) -> str | None:
+    candidate = raw.strip()
+    if not candidate or candidate.lower() == "null":
+        return None
+    parts = urlsplit(candidate)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.hostname:
+        return None
+    host = parts.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
 
 
 def _parse_int(val: str | None, default: int, minimum: int = 0) -> int:
@@ -152,6 +184,17 @@ class Settings:
     watchtower_verify_ssl: bool = True
     watchtower_schedule: str | None = None
 
+    auth_username: str = "admin"
+    auth_password: str | None = None
+    auth_password_hash: str | None = None
+    auth_api_token: str | None = None
+    auth_trusted_header: str | None = None
+    auth_session_secret: str | None = None
+    auth_session_ttl_seconds: int = 604800
+    auth_cookie_secure: bool | None = None
+    read_only: bool = False
+    csrf_trusted_origins: tuple[str, ...] = ()
+
     data_dir: Path = Path("./data")
     static_dir: Path = Path("/app/static")
 
@@ -185,6 +228,18 @@ class Settings:
     @property
     def watchtower_configured(self) -> bool:
         return bool(self.watchtower_url) and bool(self.watchtower_token)
+
+    @property
+    def auth_password_configured(self) -> bool:
+        return bool(self.auth_password or self.auth_password_hash)
+
+    @property
+    def auth_enabled(self) -> bool:
+        return (
+            self.auth_password_configured
+            or bool(self.auth_api_token)
+            or bool(self.auth_trusted_header)
+        )
 
     @property
     def db_path(self) -> Path:
@@ -231,6 +286,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     portainer_file_vars = parse_env_file(environ.get("PORTAINER_ENV_FILE"))
     truenas_file_vars = parse_env_file(environ.get("TRUENAS_ENV_FILE"))
     watchtower_file_vars = parse_env_file(environ.get("WATCHTOWER_ENV_FILE"))
+    auth_file_vars = parse_env_file(environ.get("DASHBOARD_AUTH_ENV_FILE"))
 
     npm_sources: list[Mapping[str, str]] = [environ, npm_file_vars]
     github_sources: list[Mapping[str, str]] = [environ, github_file_vars]
@@ -238,6 +294,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     portainer_sources: list[Mapping[str, str]] = [environ, portainer_file_vars]
     truenas_sources: list[Mapping[str, str]] = [environ, truenas_file_vars]
     watchtower_sources: list[Mapping[str, str]] = [environ, watchtower_file_vars]
+    auth_sources: list[Mapping[str, str]] = [environ, auth_file_vars]
 
     npm_base_url = normalize_npm_base_url(
         _first_value(npm_sources, ("NPM_BASE_URL", "NPM_URL", "NPM_API_URL", "NPM_HOST"))
@@ -340,6 +397,35 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         watchtower_sources, ("WATCHTOWER_SCHEDULE_LABEL", "WATCHTOWER_SCHEDULE")
     )
 
+    auth_username = _first_value(auth_sources, ("DASHBOARD_AUTH_USERNAME",)) or "admin"
+    auth_password = _clean_secret(_first_value(auth_sources, ("DASHBOARD_AUTH_PASSWORD",)))
+    auth_password_hash = _clean_secret(
+        _first_value(auth_sources, ("DASHBOARD_AUTH_PASSWORD_HASH",))
+    )
+    auth_api_token = _clean_secret(_first_value(auth_sources, ("DASHBOARD_AUTH_TOKEN",)))
+    auth_trusted_header = _first_value(auth_sources, ("DASHBOARD_AUTH_TRUSTED_HEADER",))
+    auth_session_secret = _clean_secret(
+        _first_value(auth_sources, ("DASHBOARD_AUTH_SESSION_SECRET",))
+    )
+    auth_session_ttl_seconds = _parse_int(
+        _first_value(auth_sources, ("DASHBOARD_AUTH_SESSION_TTL_SECONDS",)),
+        default=604800,
+        minimum=300,
+    )
+    auth_cookie_secure = _parse_optional_bool(
+        _first_value(auth_sources, ("DASHBOARD_AUTH_COOKIE_SECURE",))
+    )
+    read_only = _parse_bool(_first_value(auth_sources, ("DASHBOARD_READ_ONLY",)), default=False)
+    origins_raw = _first_value(auth_sources, ("DASHBOARD_CSRF_TRUSTED_ORIGINS",)) or ""
+    trusted_origins_list: list[str] = []
+    seen_origins: set[str] = set()
+    for raw_origin in origins_raw.split(","):
+        normalized = _normalize_origin_value(raw_origin)
+        if normalized and normalized not in seen_origins:
+            seen_origins.add(normalized)
+            trusted_origins_list.append(normalized)
+    csrf_trusted_origins = tuple(trusted_origins_list)
+
     data_dir = Path(_first_value([environ], ("DATA_DIR",)) or "./data")
     static_dir = Path(_first_value([environ], ("STATIC_DIR",)) or "/app/static")
 
@@ -378,6 +464,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         watchtower_token=watchtower_token,
         watchtower_verify_ssl=watchtower_verify_ssl,
         watchtower_schedule=watchtower_schedule,
+        auth_username=auth_username,
+        auth_password=auth_password,
+        auth_password_hash=auth_password_hash,
+        auth_api_token=auth_api_token,
+        auth_trusted_header=auth_trusted_header,
+        auth_session_secret=auth_session_secret,
+        auth_session_ttl_seconds=auth_session_ttl_seconds,
+        auth_cookie_secure=auth_cookie_secure,
+        read_only=read_only,
+        csrf_trusted_origins=csrf_trusted_origins,
         data_dir=data_dir,
         static_dir=static_dir,
     )

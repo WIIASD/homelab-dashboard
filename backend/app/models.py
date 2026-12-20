@@ -688,3 +688,18 @@ class HealthResponse(BaseModel):
     portainer: IntegrationStatus
     truenas: IntegrationStatus
     watchtower: IntegrationStatus | None = None
+
+
+class AuthStatusResponse(BaseModel):
+    auth_enabled: bool
+    authenticated: bool
+    username: str | None = None
+    auth_method: str | None = None
+    password_login_enabled: bool = False
+    read_only: bool = False
+    csrf_token: str | None = None
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=512)
