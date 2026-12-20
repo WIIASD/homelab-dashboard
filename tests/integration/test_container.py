@@ -486,6 +486,17 @@ def make_proxmox_handler():
                     },
                 )
                 return
+            if self.path.startswith("/api2/json/nodes/pve1/disks/smart"):
+                self._send_json(
+                    200,
+                    {
+                        "data": {
+                            "type": "text",
+                            "text": "Temperature:                        27 Celsius\n",
+                        }
+                    },
+                )
+                return
             if self.path == "/api2/json/nodes/pve1/disks/list":
                 self._send_json(
                     200,
@@ -1138,6 +1149,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert pve["error"] is None
     assert pve["nodes"][0]["node"] == "pve1"
     assert pve["nodes"][0]["cpu_percent"] == 8.0
+    assert pve["nodes"][0]["disk_temperatures"][0]["temperature_c"] == 27
     assert pve["guests"][0]["name"] == "main-server"
     assert pve["guests"][0]["memory_breakdown"]["source"] == "linux_proc"
     assert pve["guests"][1]["name"] == "truenas"
@@ -1149,6 +1161,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert node_detail["storage"][0]["storage"] == "local-lvm"
     assert node_detail["networks"][0]["iface"] == "vmbr0"
     assert node_detail["disks"][0]["health"] == "PASSED"
+    assert node_detail["disks"][0]["temperature_c"] == 27
 
     code, vm_detail = http_json(f"{base_url}/api/proxmox/nodes/pve1/qemu/100")
     assert code == 200

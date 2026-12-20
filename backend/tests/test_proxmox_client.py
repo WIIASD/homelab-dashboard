@@ -2,7 +2,11 @@ import httpx
 import pytest
 
 from app.config import Settings
-from app.services.proxmox_client import ProxmoxClient, ProxmoxClientError
+from app.services.proxmox_client import (
+    ProxmoxClient,
+    ProxmoxClientError,
+    parse_smart_temperature_c,
+)
 
 
 async def test_proxmox_overview_normalizes_filters_templates_and_caches() -> None:
@@ -344,3 +348,130 @@ async def test_proxmox_node_and_guest_detail_endpoints() -> None:
     with pytest.raises(ProxmoxClientError) as exc_info:
         await client.get_node_detail("bad/node")
     assert exc_info.value.status_code == 400
+
+
+def test_parse_smart_temperature_nvme_sata_and_invalid() -> None:
+    nvme = {"type": "text", "text": "Temperature:                        27 Celsius\n"}
+    assert parse_smart_temperature_c(nvme) == 27
+
+    nvme_s1 = {"type": "text", "text": "Temperature Sensor 1:               33 Celsius\n"}
+    assert parse_smart_temperature_c(nvme_s1) == 33
+
+    sata_194 = {
+        "type": "ata",
+        "attributes": [{"id": 194, "name": "Temperature_Celsius", "raw": "24"}],
+    }
+    assert parse_smart_temperature_c(sata_194) == 24
+
+    sata_minmax = {
+        "type": "ata",
+        "attributes": [{"id": 194, "name": "Temperature_Celsius", "raw": "38 (Min/Max 21/45)"}],
+    }
+    assert parse_smart_temperature_c(sata_minmax) == 38
+
+    sata_190 = {
+        "type": "ata",
+        "attributes": [{"id": 190, "name": "Airflow_Temperature_Cel", "raw": "31"}],
+    }
+    assert parse_smart_temperature_c(sata_190) == 31
+
+    assert parse_smart_temperature_c({"type": "text", "text": "no temp here"}) is None
+    assert parse_smart_temperature_c({"type": "text", "text": "Temperature: 999 Celsius"}) is None
+    assert parse_smart_temperature_c(None) is None
+
+
+async def test_proxmox_disk_temperatures_cached_across_overview_refresh() -> None:
+    smart_calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal smart_calls
+        path = request.url.path
+        if path == "/api2/json/cluster/resources":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "type": "node",
+                            "node": "pve1",
+                            "status": "online",
+                            "cpu": 0.1,
+                            "maxcpu": 8,
+                            "mem": 4,
+                            "maxmem": 8,
+                            "disk": 1,
+                            "maxdisk": 10,
+                        }
+                    ]
+                },
+            )
+        if path == "/api2/json/nodes/pve1/disks/list":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "devpath": "/dev/nvme0n1",
+                            "model": "NVMe SSD",
+                            "type": "nvme",
+                            "size": 1000,
+                            "health": "PASSED",
+                        },
+                        {
+                            "devpath": "/dev/sda",
+                            "model": "WD Red",
+                            "type": "hdd",
+                            "size": 8000,
+                            "health": "PASSED",
+                        },
+                    ]
+                },
+            )
+        if path == "/api2/json/nodes/pve1/disks/smart":
+            smart_calls += 1
+            disk = request.url.params.get("disk")
+            if disk == "/dev/nvme0n1":
+                return httpx.Response(
+                    200,
+                    json={"data": {"type": "text", "text": "Temperature: 27 Celsius\n"}},
+                )
+            if disk == "/dev/sda":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "type": "ata",
+                            "attributes": [
+                                {"id": 194, "name": "Temperature_Celsius", "raw": "24"}
+                            ],
+                        }
+                    },
+                )
+        return httpx.Response(200, json={"data": {}})
+
+    settings = Settings(
+        proxmox_url="https://pve.example.local:8006",
+        proxmox_token_id="dash@pam!ro",
+        proxmox_token_secret="pve-secret",
+        proxmox_cache_ttl_seconds=0,
+    )
+    client = ProxmoxClient(settings, transport=httpx.MockTransport(handler))
+
+    nodes, _, _, _ = await client.get_overview(refresh=True)
+    assert [(d.devpath, d.temperature_c) for d in nodes[0].disk_temperatures] == [
+        ("/dev/nvme0n1", 27),
+        ("/dev/sda", 24),
+    ]
+    assert smart_calls == 2
+
+    # Second refresh=True bypasses overview cache but honors 120s SMART cache
+    nodes2, _, _, _ = await client.get_overview(refresh=True)
+    assert len(nodes2[0].disk_temperatures) == 2
+    assert smart_calls == 2
+
+    detail = await client.get_node_detail("pve1")
+    assert [(d.devpath, d.temperature_c) for d in detail.disks] == [
+        ("/dev/nvme0n1", 27),
+        ("/dev/sda", 24),
+    ]
+    assert smart_calls == 2

@@ -181,6 +181,13 @@ export interface AvailableGitHubRepo {
   already_tracked: boolean;
 }
 
+export interface DiskTemperature {
+  devpath: string;
+  model: string | null;
+  type: string;
+  temperature_c: number;
+}
+
 export interface ProxmoxNode {
   node: string;
   status: string;
@@ -200,6 +207,7 @@ export interface ProxmoxNode {
   loadavg: string[];
   pve_version: string | null;
   web_url?: string | null;
+  disk_temperatures?: DiskTemperature[];
 }
 
 export interface MemoryBreakdown {
@@ -330,6 +338,7 @@ export interface ProxmoxPhysicalDisk {
   serial: string | null;
   wearout: string | null;
   used: string | null;
+  temperature_c?: number | null;
 }
 
 export interface ProxmoxNodeDetailResponse {

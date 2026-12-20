@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
+  Thermometer,
 } from "lucide-react";
 import { fetchProxmoxGuestDetail, fetchProxmoxNodeDetail } from "../api";
 import type {
@@ -69,6 +70,22 @@ function barColor(percent: number): string {
   if (percent >= 90) return "bg-rose-500";
   if (percent >= 75) return "bg-amber-400";
   return "bg-emerald-400";
+}
+
+function diskTempToneClass(tempC: number, diskType?: string): string {
+  const lower = (diskType ?? "").toLowerCase();
+  const isFlash = lower.includes("nvme") || lower.includes("ssd");
+  if ((isFlash && tempC >= 70) || (!isFlash && tempC >= 50)) {
+    return "border-rose-500/40 bg-rose-500/15 text-rose-200";
+  }
+  if ((isFlash && tempC >= 55) || (!isFlash && tempC >= 42)) {
+    return "border-amber-500/40 bg-amber-500/15 text-amber-200";
+  }
+  return "border-emerald-500/35 bg-emerald-500/10 text-emerald-200";
+}
+
+function shortDevName(devpath: string): string {
+  return devpath.replace(/^\/dev\//, "");
 }
 
 function MetricBar({
@@ -595,6 +612,7 @@ export function ProxmoxStatusPage({
                         <th className="px-4 py-2.5">Model</th>
                         <th className="px-4 py-2.5">Type</th>
                         <th className="px-4 py-2.5">Size</th>
+                        <th className="px-4 py-2.5">Temp</th>
                         <th className="px-4 py-2.5">SMART Health</th>
                       </tr>
                     </thead>
@@ -608,6 +626,21 @@ export function ProxmoxStatusPage({
                           </td>
                           <td className="px-4 py-2.5 font-mono text-slate-300">
                             {formatBytes(disk.size)}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {disk.temperature_c !== null && disk.temperature_c !== undefined ? (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${diskTempToneClass(
+                                  disk.temperature_c,
+                                  disk.type,
+                                )}`}
+                              >
+                                <Thermometer className="h-3 w-3" />
+                                {disk.temperature_c} °C
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
                           </td>
                           <td className="px-4 py-2.5">
                             <span
@@ -1104,6 +1137,28 @@ export function ProxmoxStatusPage({
                         detail={`${formatBytes(node.disk_used)} / ${formatBytes(node.disk_total)}`}
                       />
                     </div>
+
+                    {node.disk_temperatures && node.disk_temperatures.length > 0 && (
+                      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                          <Thermometer className="h-3.5 w-3.5 text-slate-400" />
+                          Disk Temps
+                        </span>
+                        {node.disk_temperatures.map((d) => (
+                          <span
+                            key={d.devpath}
+                            title={`${d.model ?? d.devpath} (${d.type.toUpperCase()})`}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-medium ${diskTempToneClass(
+                              d.temperature_c,
+                              d.type,
+                            )}`}
+                          >
+                            <span className="opacity-80">{shortDevName(d.devpath)}</span>
+                            <span className="font-semibold">{d.temperature_c}°C</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </button>
                 ))}
               </div>
