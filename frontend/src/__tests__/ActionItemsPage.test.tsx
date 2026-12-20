@@ -98,12 +98,12 @@ describe("ActionItemsPage", () => {
         repoUrl="https://github.com/owner/ops"
         error={null}
         stateFilter="open"
-        selectedLabel={null}
+        selectedLabels={[]}
         issueQuery=""
         selectedIssueNumber={null}
         refreshing={false}
         onStateFilterChange={vi.fn()}
-        onLabelFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
         onIssueQueryChange={vi.fn()}
         onSelectIssue={onSelectIssue}
         onRefresh={vi.fn()}
@@ -126,12 +126,12 @@ describe("ActionItemsPage", () => {
         repoUrl="https://github.com/owner/ops"
         error={null}
         stateFilter="open"
-        selectedLabel={null}
+        selectedLabels={[]}
         issueQuery=""
         selectedIssueNumber={42}
         refreshing={false}
         onStateFilterChange={vi.fn()}
-        onLabelFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
         onIssueQueryChange={vi.fn()}
         onSelectIssue={onSelectIssue}
         onRefresh={vi.fn()}
@@ -163,13 +163,13 @@ describe("ActionItemsPage", () => {
         repoUrl="https://github.com/owner/ops"
         error={null}
         stateFilter="open"
-        selectedLabel={null}
+        selectedLabels={[]}
         issueQuery=""
         selectedIssueNumber={42}
         highlightedCommentId={1}
         refreshing={false}
         onStateFilterChange={vi.fn()}
-        onLabelFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
         onIssueQueryChange={vi.fn()}
         onSelectIssue={vi.fn()}
         onRefresh={vi.fn()}
@@ -225,7 +225,7 @@ describe("ActionItemsPage", () => {
         repoUrl="https://github.com/owner/ops"
         error={null}
         stateFilter="open"
-        selectedLabel={null}
+        selectedLabels={[]}
         issueQuery=""
         selectedIssueNumber={null}
         trackedRepos={repos}
@@ -234,7 +234,7 @@ describe("ActionItemsPage", () => {
         onSelectRepo={onSelectRepo}
         onReposChanged={onReposChanged}
         onStateFilterChange={vi.fn()}
-        onLabelFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
         onIssueQueryChange={vi.fn()}
         onSelectIssue={vi.fn()}
         onRefresh={vi.fn()}
@@ -262,5 +262,75 @@ describe("ActionItemsPage", () => {
     await waitFor(() => {
       expect(removeTrackedIssueRepo).toHaveBeenCalledWith("app");
     });
+  });
+
+  it("supports toggling multiple labels and clearing label filters", async () => {
+    const user = userEvent.setup();
+    const onLabelsFilterChange = vi.fn();
+
+    const { rerender } = render(
+      <ActionItemsPage
+        items={sampleIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={["area:docker"]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={onLabelsFilterChange}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const dockerBtn = screen.getByRole("button", { name: "area:docker" });
+    const highBtn = screen.getByRole("button", { name: "priority:high" });
+    expect(dockerBtn).toHaveAttribute("aria-pressed", "true");
+    expect(highBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(highBtn);
+    expect(onLabelsFilterChange).toHaveBeenCalledWith(["area:docker", "priority:high"]);
+
+    rerender(
+      <ActionItemsPage
+        items={[]}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={["area:docker", "priority:high"]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={onLabelsFilterChange}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("No open action items match all selected labels"),
+    ).toBeInTheDocument();
+    const clearButtons = screen.getAllByRole("button", { name: "Clear label filters" });
+    expect(clearButtons).toHaveLength(2);
+    expect(clearButtons[0]).toHaveTextContent("Clear (2)");
+
+    await user.click(screen.getByRole("button", { name: "area:docker" }));
+    expect(onLabelsFilterChange).toHaveBeenLastCalledWith(["priority:high"]);
+
+    await user.click(clearButtons[0]);
+    expect(onLabelsFilterChange).toHaveBeenLastCalledWith([]);
   });
 });

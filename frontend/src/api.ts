@@ -106,11 +106,19 @@ export async function deleteProxyHost(proxyId: number): Promise<void> {
 export async function fetchIssues(params: {
   state: "open" | "closed" | "all";
   label?: string;
+  labels?: string[];
   q?: string;
   repo?: string | null;
 }): Promise<ActionItemListResponse> {
   const search = new URLSearchParams({ state: params.state });
-  if (params.label) search.set("label", params.label);
+  if (params.labels && params.labels.length > 0) {
+    for (const lbl of params.labels) {
+      const trimmed = lbl.trim();
+      if (trimmed) search.append("label", trimmed);
+    }
+  } else if (params.label) {
+    search.set("label", params.label);
+  }
   if (params.q) search.set("q", params.q);
   if (params.repo) search.set("repo", params.repo);
   const res = await fetch(`/api/issues?${search.toString()}`);

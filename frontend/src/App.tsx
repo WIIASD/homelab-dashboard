@@ -130,7 +130,7 @@ export function App() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
-  const [issueLabel, setIssueLabel] = useState<string | null>(null);
+  const [issueLabels, setIssueLabels] = useState<string[]>([]);
   const [issueQuery, setIssueQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
@@ -204,7 +204,7 @@ export function App() {
     try {
       const data = await fetchIssues({
         state: issueState,
-        label: issueLabel ?? undefined,
+        labels: issueLabels.length > 0 ? issueLabels : undefined,
         q: issueQuery || undefined,
         repo: activeRepoParam ?? undefined,
       });
@@ -213,7 +213,12 @@ export function App() {
       setIssuesRepo(data.repo);
       setIssuesRepoUrl(data.repo_url);
       setIssuesError(data.error);
-      if (trackedRepos.length === 0 && issueState === "open" && !issueLabel && !issueQuery) {
+      if (
+        trackedRepos.length === 0 &&
+        issueState === "open" &&
+        issueLabels.length === 0 &&
+        !issueQuery
+      ) {
         setOpenIssueCount(data.items.length);
       }
     } catch (err) {
@@ -221,7 +226,7 @@ export function App() {
     } finally {
       setIssuesLoading(false);
     }
-  }, [issueState, issueLabel, issueQuery, activeRepoParam, trackedRepos.length]);
+  }, [issueState, issueLabels, issueQuery, activeRepoParam, trackedRepos.length]);
 
   const loadProxmox = useCallback(async (refresh = false) => {
     try {
@@ -356,7 +361,7 @@ export function App() {
   };
 
   const handleSelectRepo = (slug: string | null) => {
-    setIssueLabel(null);
+    setIssueLabels([]);
     setIssueQuery("");
     if (!slug) {
       navigate("/actions");
@@ -577,7 +582,7 @@ export function App() {
             repoUrl={issuesRepoUrl}
             error={issuesError}
             stateFilter={issueState}
-            selectedLabel={issueLabel}
+            selectedLabels={issueLabels}
             issueQuery={issueQuery}
             selectedIssueNumber={route.issueNumber}
             highlightedCommentId={route.commentId}
@@ -592,7 +597,7 @@ export function App() {
               }
             }}
             onStateFilterChange={setIssueState}
-            onLabelFilterChange={setIssueLabel}
+            onLabelsFilterChange={setIssueLabels}
             onIssueQueryChange={setIssueQuery}
             onSelectIssue={handleSelectIssue}
             onRefresh={async () => {

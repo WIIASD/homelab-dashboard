@@ -87,7 +87,8 @@ async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssu
 async def list_issues(
     request: Request,
     state: Literal["open", "closed", "all"] = Query(default="open"),
-    label: str | None = Query(default=None),
+    label: list[str] | None = Query(default=None),
+    labels: str | None = Query(default=None),
     q: str | None = Query(default=None),
     repo: str | None = Query(default=None),
 ) -> ActionItemListResponse:
@@ -107,9 +108,15 @@ async def list_issues(
             "Set GITHUB_TOKEN and GITHUB_ISSUES_REPOS (or GITHUB_ISSUES_REPO).",
         )
 
+    combined_labels: list[str] = []
+    if label:
+        combined_labels.extend(label)
+    if labels:
+        combined_labels.append(labels)
+
     try:
         items = await github_client.list_issues(
-            state=state, label=label or None, query=q, repo=target_repo
+            state=state, labels=combined_labels or None, query=q, repo=target_repo
         )
     except GitHubClientError as exc:
         return ActionItemListResponse(
