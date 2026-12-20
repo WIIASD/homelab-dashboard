@@ -96,5 +96,14 @@ python3 tests/integration/test_container.py
 
 ## Security Notes
 
-- Designed for **LAN / VPN-only** access in V1/V2. If exposing publicly later, place it behind an auth proxy such as Cloudflare Access.
+- **Optional Authentication & Read-Only Mode:** Auth is opt-in so existing LAN/VPN setups remain backwards-compatible until configured via environment variables or `DASHBOARD_AUTH_ENV_FILE` (mounted read-only at `/run/secrets/dashboard-auth.env`). Supported methods (combinable):
+  - **Session login** (`DASHBOARD_AUTH_USERNAME` + `DASHBOARD_AUTH_PASSWORD_HASH` preferred, or `DASHBOARD_AUTH_PASSWORD`) with `HttpOnly` `SameSite=Lax` signed cookies, auto-persisted signing secret (`DATA_DIR/.session_secret`), and per-IP failed-login rate limiting. Generate a hash with:
+    ```bash
+    python -c "from app.auth import hash_password; print(hash_password('your-strong-password'))"
+    ```
+  - **Bearer API token** (`DASHBOARD_AUTH_TOKEN`) for scripts/automation.
+  - **Trusted reverse-proxy header** (`DASHBOARD_AUTH_TRUSTED_HEADER`, e.g. `Remote-User` or `Cf-Access-Authenticated-User-Email`) when running behind an authenticating proxy. Only enable this when the proxy strips client-supplied copies of that header and clients cannot bypass the proxy directly.
+  - **Read-only mode** (`DASHBOARD_READ_ONLY=true`) blocks all mutating API routes (`POST`/`PUT`/`PATCH`/`DELETE`) except login/logout.
+- **CSRF Protection (Always On):** Mutating `/api/*` requests (except Bearer-token calls) enforce `Sec-Fetch-Site` / `Origin` / `Referer` checks (honoring `X-Forwarded-Proto` / `X-Forwarded-Host` and optional `DASHBOARD_CSRF_TRUSTED_ORIGINS`), and cookie-authenticated sessions additionally require matching `X-CSRF-Token`.
+- `/api/health` and `/api/auth/status` remain unauthenticated for container healthchecks and login-state bootstrapping.
 - Credentials are never exposed to the browser; all external API calls run server-side.

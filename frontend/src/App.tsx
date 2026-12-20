@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Box, CheckSquare, Cpu, ExternalLink, Globe, RefreshCw, Server, Star } from "lucide-react";
+import { Box, CheckSquare, Cpu, ExternalLink, Globe, LogOut, RefreshCw, Server, Star } from "lucide-react";
 import {
+  fetchAuthStatus,
   fetchContainerStatsAll,
   fetchHealth,
   fetchIssueLabels,
@@ -11,9 +12,12 @@ import {
   fetchProxies,
   fetchTrackedIssueRepos,
   fetchWatchtowerStatus,
+  logout,
+  setUnauthorizedHandler,
   updateProxyMetadata,
 } from "./api";
 import { ActionItemsPage } from "./components/ActionItemsPage";
+import { LoginScreen } from "./components/LoginScreen";
 import { PortainerContainersPage } from "./components/PortainerContainersPage";
 import { ProxmoxSelection, ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
 import { ProxyDirectory } from "./components/ProxyDirectory";
@@ -21,6 +25,7 @@ import { SearchBar } from "./components/SearchBar";
 import { normalizeLegacyHash, parseRoute, type RouteState } from "./routes";
 import type {
   ActionItem,
+  AuthStatusResponse,
   ContainerResourceStats,
   ContainerSummary,
   HealthResponse,
@@ -76,6 +81,8 @@ export function App() {
   const [route, setRoute] = useState<RouteState>(() =>
     parseRoute(window.location.pathname, window.location.hash),
   );
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
   const [proxies, setProxies] = useState<ProxyHost[]>([]);
@@ -308,7 +315,40 @@ export function App() {
     }
   }, []);
 
+  const isReady = !authLoading && Boolean(authStatus && (!authStatus.auth_enabled || authStatus.authenticated));
+
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthStatus((prev) =>
+        prev
+          ? { ...prev, authenticated: false, username: null, auth_method: null, csrf_token: null }
+          : {
+              auth_enabled: true,
+              authenticated: false,
+              password_login_enabled: true,
+              read_only: false,
+            },
+      );
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    fetchAuthStatus()
+      .then(setAuthStatus)
+      .catch(() =>
+        setAuthStatus({
+          auth_enabled: true,
+          authenticated: false,
+          password_login_enabled: true,
+          read_only: false,
+        }),
+      )
+      .finally(() => setAuthLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (!isReady) return;
     fetchHealth()
       .then(setHealth)
       .catch(() => setHealth(null));
@@ -318,27 +358,47 @@ export function App() {
     loadContainers();
     loadStacks();
     loadWatchtower();
-  }, [loadTrackedRepos, loadProxies, loadProxmox, loadContainers, loadStacks, loadWatchtower]);
+  }, [
+    isReady,
+    loadTrackedRepos,
+    loadProxies,
+    loadProxmox,
+    loadContainers,
+    loadStacks,
+    loadWatchtower,
+  ]);
 
   useEffect(() => {
+    if (!isReady) return;
     loadIssues();
     fetchIssueLabels(activeRepoParam)
       .then(setLabels)
       .catch(() => setLabels([]));
-  }, [loadIssues, activeRepoParam]);
+  }, [isReady, loadIssues, activeRepoParam]);
 
   useEffect(() => {
-    if (route.tab !== "server" || route.proxmoxSelection !== null || !pveAutoRefresh) return;
+    if (!isReady || route.tab !== "server" || route.proxmoxSelection !== null || !pveAutoRefresh) {
+      return;
+    }
     const id = window.setInterval(() => {
       loadProxmox(true);
     }, 15000);
     return () => window.clearInterval(id);
-  }, [route.tab, route.proxmoxSelection, pveAutoRefresh, loadProxmox]);
+  }, [isReady, route.tab, route.proxmoxSelection, pveAutoRefresh, loadProxmox]);
 
   useEffect(() => {
-    if (route.tab !== "containers" || !portainerConfigured) return;
+    if (!isReady || route.tab !== "containers" || !portainerConfigured) return;
     loadContainerStats(false);
-  }, [route.tab, portainerConfigured, loadContainerStats]);
+  }, [isReady, route.tab, portainerConfigured, loadContainerStats]);
+
+  const handleLogout = async () => {
+    await logout();
+    setAuthStatus((prev) =>
+      prev
+        ? { ...prev, authenticated: false, username: null, auth_method: null, csrf_token: null }
+        : prev,
+    );
+  };
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
@@ -392,6 +452,23 @@ export function App() {
   const pinnedProxies = useMemo(() => proxies.filter((p) => p.pinned), [proxies]);
   const primaryNode = pveNodes[0];
 
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
+        Loading dashboard...
+      </div>
+    );
+  }
+
+  if (authStatus?.auth_enabled && !authStatus.authenticated) {
+    return (
+      <LoginScreen
+        passwordLoginEnabled={authStatus.password_login_enabled}
+        onSuccess={(status) => setAuthStatus(status)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen text-slate-100">
       {/* Sticky Header */}
@@ -440,6 +517,11 @@ export function App() {
                 onClick={() => navigate("/containers")}
               />
             </div>
+            {authStatus?.read_only && (
+              <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200">
+                Read-only
+              </span>
+            )}
             <button
               type="button"
               onClick={handleRefreshAll}
@@ -449,6 +531,18 @@ export function App() {
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
               Refresh
             </button>
+            {authStatus?.auth_enabled &&
+              authStatus.authenticated &&
+              authStatus.auth_method === "session" && (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign out
+                </button>
+              )}
           </div>
         </div>
 

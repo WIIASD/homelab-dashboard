@@ -23,6 +23,9 @@ services:
       - TRUENAS_PROXMOX_VMID=${TRUENAS_PROXMOX_VMID:-}
       - HOST_PROC_MEMINFO_PATH=/host/proc/meminfo
       - HOST_PROXMOX_VMID=${HOST_PROXMOX_VMID:-}
+      # Optional authentication & read-only mode:
+      # - DASHBOARD_AUTH_ENV_FILE=/run/secrets/dashboard-auth.env
+      # - DASHBOARD_READ_ONLY=false
       - DATA_DIR=/data
     volumes:
       - ./data:/data
@@ -32,3 +35,4 @@ services:
       - ${PROXMOX_ENV_PATH:-./proxmox.env}:/run/secrets/proxmox.env:ro
       - ${PORTAINER_ENV_PATH:-./portainer.env}:/run/secrets/portainer.env:ro
       - ${TRUENAS_ENV_PATH:-./truenas.env}:/run/secrets/truenas.env:ro
+      # - ${DASHBOARD_AUTH_ENV_PATH:-./dashboard-auth.env}:/run/secrets/dashboard-auth.env:ro
