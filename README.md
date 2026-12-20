@@ -4,7 +4,7 @@ A clean, fast home server dashboard built with **FastAPI** and **React + TypeScr
 
 ## Features
 
-Four focused tabs synced with the URL hash:
+Five focused tabs synced with clean URL paths:
 
 - **Proxies (`#/`) — Nginx Proxy Manager Directory & Management**
   - Live sync from NPM's REST API with automatic JWT login, token refresh on expiry/401, and configurable server-side caching.
@@ -26,6 +26,9 @@ Four focused tabs synced with the URL hash:
   - Highlights restarting/unhealthy containers first, with search, status filters, stack badges, deduplicated published ports, and **per-container deep links** straight into Portainer.
   - Inline **Start / Stop / Restart** controls with two-step confirmation for Stop/Restart (and extra warning for `homelab-dashboard` / `portainer`).
   - Built-in Docker log viewer with multiplexed stdout/stderr demuxing, ANSI stripping, tail selector (`100` / `250` / `500`), timestamps toggle, stream & keyword filtering, and copy button.
+- **Security (`/security`) — Posture Checks & Remediation Progress**
+  - Aggregates live security posture checks from the dashboard (`CSRF` & authentication status), Nginx Proxy Manager (`HTTPS`, `Force SSL`, exploit blocking, TLS certificate expiry, access lists), TrueNAS (alerts & pool health), and Portainer/Watchtower (container health & automated patching) via `/api/security/overview`.
+  - Tracks security-labeled and `[P0]`–`[P3]` GitHub issues across all tracked repositories with resolved-issue, checklist, and per-tier progress bars, severity/state/repo filters, and direct links into Action Items.
 - **Build-Time Testing & Single-Container Packaging**
   - Multi-stage `Dockerfile` runs frontend typecheck + Vitest tests and backend pytest unit tests during `docker build`, then copies only production artifacts into a slim runtime image.
 

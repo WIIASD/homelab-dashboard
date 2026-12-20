@@ -17,7 +17,7 @@ from app.auth import (
 )
 from app.config import Settings, load_settings
 from app.db import MetadataStore
-from app.routers import auth, health, issues, portainer, proxies, proxmox, truenas
+from app.routers import auth, health, issues, portainer, proxies, proxmox, security, truenas
 from app.services.github_client import GitHubIssuesClient
 from app.services.npm_client import NpmClient
 from app.services.portainer_client import PortainerClient
@@ -116,6 +116,7 @@ def create_app(
     app.include_router(proxmox.router, prefix="/api")
     app.include_router(portainer.router, prefix="/api")
     app.include_router(truenas.router, prefix="/api")
+    app.include_router(security.router, prefix="/api")
 
     static_dir: Path = resolved_settings.static_dir
     index_file = static_dir / "index.html"

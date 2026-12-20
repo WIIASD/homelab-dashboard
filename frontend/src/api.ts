@@ -21,6 +21,7 @@ import type {
   ProxyListResponse,
   ProxyMetadataUpdate,
   ProxyOptionsResponse,
+  SecurityOverviewResponse,
   StackRedeployResponse,
   TrackedIssueRepoStatus,
   TrackedRepoListResponse,
@@ -370,6 +371,13 @@ export async function fetchWatchtowerStatus(): Promise<WatchtowerStatusResponse>
 
 export async function triggerWatchtowerUpdate(): Promise<WatchtowerTriggerResponse> {
   const res = await apiFetch("/api/portainer/watchtower/update", { method: "POST" });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchSecurityOverview(refresh = false): Promise<SecurityOverviewResponse> {
+  const url = refresh ? "/api/security/overview?refresh=true" : "/api/security/overview";
+  const res = await apiFetch(url);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
