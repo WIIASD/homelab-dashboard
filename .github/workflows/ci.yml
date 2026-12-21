@@ -100,6 +100,9 @@ jobs:
             -e WATCHTOWER_URL=http://127.0.0.1:18106 \
             -e WATCHTOWER_HTTP_API_TOKEN=mock-wt-token \
             -e "WATCHTOWER_SCHEDULE_LABEL=Daily 4:00 AM PT" \
+            -e OPENROUTER_API_URL=http://127.0.0.1:18107/api/v1 \
+            -e OPENROUTER_API_KEY=mock-or-key \
+            -e OPENROUTER_MANAGEMENT_KEY=mock-or-mgmt \
             -e HOST_PROC_MEMINFO_PATH=/proc/meminfo \
             -e HOST_PROXMOX_VMID=100 \
             homelab-dashboard:ci \

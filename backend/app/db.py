@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.models import ProxyMetadata, ProxyMetadataUpdate, TrackedIssueRepo
+from app.models import OpenRouterSnapshot, ProxyMetadata, ProxyMetadataUpdate, TrackedIssueRepo
 
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _RESERVED_SLUGS = {"repos", "labels", "new", "all"}
@@ -83,6 +83,21 @@ class MetadataStore:
                 CREATE TABLE IF NOT EXISTS seeded_issue_repos (
                     full_name TEXT PRIMARY KEY,
                     seeded_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS openrouter_snapshots (
+                    date_utc TEXT PRIMARY KEY,
+                    total_credits REAL,
+                    total_usage REAL,
+                    remaining_credits REAL,
+                    usage_daily REAL,
+                    usage_weekly REAL,
+                    usage_monthly REAL,
+                    key_usage_total REAL,
+                    recorded_at TEXT NOT NULL
                 )
                 """
             )
@@ -353,6 +368,100 @@ class MetadataStore:
                     )
             conn.commit()
         return True
+
+    def record_openrouter_snapshot(
+        self,
+        *,
+        date_utc: str,
+        total_credits: float | None,
+        total_usage: float | None,
+        remaining_credits: float | None,
+        usage_daily: float | None,
+        usage_weekly: float | None,
+        usage_monthly: float | None,
+        key_usage_total: float | None,
+        recorded_at: str | None = None,
+    ) -> OpenRouterSnapshot:
+        ts = recorded_at or _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO openrouter_snapshots (
+                    date_utc,
+                    total_credits,
+                    total_usage,
+                    remaining_credits,
+                    usage_daily,
+                    usage_weekly,
+                    usage_monthly,
+                    key_usage_total,
+                    recorded_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(date_utc) DO UPDATE SET
+                    total_credits = excluded.total_credits,
+                    total_usage = excluded.total_usage,
+                    remaining_credits = excluded.remaining_credits,
+                    usage_daily = excluded.usage_daily,
+                    usage_weekly = excluded.usage_weekly,
+                    usage_monthly = excluded.usage_monthly,
+                    key_usage_total = excluded.key_usage_total,
+                    recorded_at = excluded.recorded_at
+                """,
+                (
+                    date_utc,
+                    total_credits,
+                    total_usage,
+                    remaining_credits,
+                    usage_daily,
+                    usage_weekly,
+                    usage_monthly,
+                    key_usage_total,
+                    ts,
+                ),
+            )
+            conn.commit()
+        return OpenRouterSnapshot(
+            date_utc=date_utc,
+            total_credits=total_credits,
+            total_usage=total_usage,
+            remaining_credits=remaining_credits,
+            usage_daily=usage_daily,
+            usage_weekly=usage_weekly,
+            usage_monthly=usage_monthly,
+            key_usage_total=key_usage_total,
+            recorded_at=ts,
+        )
+
+    def list_openrouter_snapshots(self, limit: int = 30) -> list[OpenRouterSnapshot]:
+        safe_limit = max(1, min(int(limit), 365))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT date_utc, total_credits, total_usage, remaining_credits,
+                       usage_daily, usage_weekly, usage_monthly, key_usage_total, recorded_at
+                FROM openrouter_snapshots
+                ORDER BY date_utc DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        items = [
+            OpenRouterSnapshot(
+                date_utc=str(row["date_utc"]),
+                total_credits=row["total_credits"],
+                total_usage=row["total_usage"],
+                remaining_credits=row["remaining_credits"],
+                usage_daily=row["usage_daily"],
+                usage_weekly=row["usage_weekly"],
+                usage_monthly=row["usage_monthly"],
+                key_usage_total=row["key_usage_total"],
+                recorded_at=str(row["recorded_at"]),
+            )
+            for row in rows
+        ]
+        items.reverse()
+        return items
 
 
 def _clean_optional(value: str | None) -> str | None:

@@ -184,6 +184,12 @@ class Settings:
     watchtower_verify_ssl: bool = True
     watchtower_schedule: str | None = None
 
+    openrouter_api_url: str = "https://openrouter.ai/api/v1"
+    openrouter_api_key: str | None = None
+    openrouter_management_key: str | None = None
+    openrouter_cache_ttl_seconds: int = 60
+    openrouter_web_url: str = "https://openrouter.ai/activity"
+
     auth_username: str = "admin"
     auth_password: str | None = None
     auth_password_hash: str | None = None
@@ -228,6 +234,14 @@ class Settings:
     @property
     def watchtower_configured(self) -> bool:
         return bool(self.watchtower_url) and bool(self.watchtower_token)
+
+    @property
+    def openrouter_configured(self) -> bool:
+        return bool(self.openrouter_api_key or self.openrouter_management_key)
+
+    @property
+    def openrouter_management_configured(self) -> bool:
+        return bool(self.openrouter_management_key)
 
     @property
     def auth_password_configured(self) -> bool:
@@ -275,6 +289,11 @@ class Settings:
                 "configured": self.watchtower_configured,
                 "base_url": self.watchtower_url,
             },
+            "openrouter": {
+                "configured": self.openrouter_configured,
+                "management_configured": self.openrouter_management_configured,
+                "web_url": self.openrouter_web_url,
+            },
         }
 
 
@@ -286,6 +305,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     portainer_file_vars = parse_env_file(environ.get("PORTAINER_ENV_FILE"))
     truenas_file_vars = parse_env_file(environ.get("TRUENAS_ENV_FILE"))
     watchtower_file_vars = parse_env_file(environ.get("WATCHTOWER_ENV_FILE"))
+    openrouter_file_vars = parse_env_file(environ.get("OPENROUTER_ENV_FILE"))
     auth_file_vars = parse_env_file(environ.get("DASHBOARD_AUTH_ENV_FILE"))
 
     npm_sources: list[Mapping[str, str]] = [environ, npm_file_vars]
@@ -294,6 +314,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     portainer_sources: list[Mapping[str, str]] = [environ, portainer_file_vars]
     truenas_sources: list[Mapping[str, str]] = [environ, truenas_file_vars]
     watchtower_sources: list[Mapping[str, str]] = [environ, watchtower_file_vars]
+    openrouter_sources: list[Mapping[str, str]] = [environ, openrouter_file_vars]
     auth_sources: list[Mapping[str, str]] = [environ, auth_file_vars]
 
     npm_base_url = normalize_npm_base_url(
@@ -397,6 +418,26 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         watchtower_sources, ("WATCHTOWER_SCHEDULE_LABEL", "WATCHTOWER_SCHEDULE")
     )
 
+    openrouter_api_url = (
+        _first_value(openrouter_sources, ("OPENROUTER_API_URL", "OPENROUTER_BASE_URL"))
+        or "https://openrouter.ai/api/v1"
+    ).rstrip("/")
+    openrouter_api_key = _clean_secret(
+        _first_value(openrouter_sources, ("OPENROUTER_API_KEY", "OPENROUTER_KEY"))
+    )
+    openrouter_management_key = _clean_secret(
+        _first_value(
+            openrouter_sources, ("OPENROUTER_MANAGEMENT_KEY", "OPENROUTER_PROVISIONING_KEY")
+        )
+    )
+    openrouter_cache_ttl_seconds = _parse_int(
+        _first_value(openrouter_sources, ("OPENROUTER_CACHE_TTL_SECONDS",)), default=60
+    )
+    openrouter_web_url = (
+        _first_value(openrouter_sources, ("OPENROUTER_WEB_URL",))
+        or "https://openrouter.ai/activity"
+    )
+
     auth_username = _first_value(auth_sources, ("DASHBOARD_AUTH_USERNAME",)) or "admin"
     auth_password = _clean_secret(_first_value(auth_sources, ("DASHBOARD_AUTH_PASSWORD",)))
     auth_password_hash = _clean_secret(
@@ -464,6 +505,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         watchtower_token=watchtower_token,
         watchtower_verify_ssl=watchtower_verify_ssl,
         watchtower_schedule=watchtower_schedule,
+        openrouter_api_url=openrouter_api_url,
+        openrouter_api_key=openrouter_api_key,
+        openrouter_management_key=openrouter_management_key,
+        openrouter_cache_ttl_seconds=openrouter_cache_ttl_seconds,
+        openrouter_web_url=openrouter_web_url,
         auth_username=auth_username,
         auth_password=auth_password,
         auth_password_hash=auth_password_hash,

@@ -39,4 +39,9 @@ async def get_health(request: Request) -> HealthResponse:
             configured=settings.watchtower_configured,
             base_url=settings.watchtower_url,
         ),
+        openrouter=IntegrationStatus(
+            configured=settings.openrouter_configured,
+            base_url=settings.openrouter_api_url if settings.openrouter_configured else None,
+            web_url=settings.openrouter_web_url,
+        ),
     )

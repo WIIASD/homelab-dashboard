@@ -8,6 +8,7 @@ import type {
   ContainerResourceStats,
   HealthResponse,
   IssueLabel,
+  OpenRouterOverviewResponse,
   PortainerContainerInspectResponse,
   PortainerContainerListResponse,
   PortainerContainerStatsListResponse,
@@ -377,6 +378,15 @@ export async function triggerWatchtowerUpdate(): Promise<WatchtowerTriggerRespon
 
 export async function fetchSecurityOverview(refresh = false): Promise<SecurityOverviewResponse> {
   const url = refresh ? "/api/security/overview?refresh=true" : "/api/security/overview";
+  const res = await apiFetch(url);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchOpenRouterOverview(
+  refresh = false,
+): Promise<OpenRouterOverviewResponse> {
+  const url = refresh ? "/api/openrouter/overview?refresh=true" : "/api/openrouter/overview";
   const res = await apiFetch(url);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();

@@ -13,6 +13,7 @@ export interface HealthResponse {
   portainer: IntegrationStatus;
   truenas: IntegrationStatus;
   watchtower?: IntegrationStatus | null;
+  openrouter?: IntegrationStatus | null;
 }
 
 export interface AuthStatusResponse {
@@ -738,4 +739,123 @@ export interface SecurityOverviewResponse {
   github_configured: boolean;
   errors: string[];
   fetched_at: string;
+}
+
+export interface OpenRouterCredits {
+  total_credits: number;
+  total_usage: number;
+  remaining_credits: number;
+  used_percent: number;
+}
+
+export interface OpenRouterFreeQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface OpenRouterDataPolicy {
+  free_model_training_disabled: boolean | null;
+  paid_model_training_disabled: boolean | null;
+  zdr_required: Record<string, boolean>;
+}
+
+export interface OpenRouterKeyInfo {
+  label: string | null;
+  is_management_key: boolean;
+  is_provisioning_key: boolean;
+  is_free_tier: boolean;
+  limit: number | null;
+  limit_reset: string | null;
+  limit_remaining: number | null;
+  usage: number;
+  usage_daily: number;
+  usage_weekly: number;
+  usage_monthly: number;
+  byok_usage: number;
+  byok_usage_daily: number;
+  byok_usage_weekly: number;
+  byok_usage_monthly: number;
+  expires_at: string | null;
+  allowed_data_regions: string[];
+  effective_budget: number | null;
+  budgets: Array<Record<string, unknown>>;
+  free_model_daily_requests: OpenRouterFreeQuota | null;
+  data_policy: OpenRouterDataPolicy | null;
+}
+
+export interface OpenRouterDailyActivity {
+  date: string;
+  usage: number;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+}
+
+export interface OpenRouterModelUsage {
+  model: string;
+  providers: string[];
+  usage: number;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  share_percent: number;
+}
+
+export interface OpenRouterManagedKey {
+  name: string | null;
+  label: string | null;
+  disabled: boolean;
+  limit: number | null;
+  limit_remaining: number | null;
+  limit_reset: string | null;
+  usage: number;
+  usage_daily: number;
+  usage_weekly: number;
+  usage_monthly: number;
+  expires_at: string | null;
+}
+
+export interface OpenRouterSnapshot {
+  date_utc: string;
+  total_credits: number | null;
+  total_usage: number | null;
+  remaining_credits: number | null;
+  usage_daily: number | null;
+  usage_weekly: number | null;
+  usage_monthly: number | null;
+  key_usage_total: number | null;
+  recorded_at: string;
+}
+
+export interface OpenRouterActivitySummary {
+  total_usage: number;
+  total_requests: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_reasoning_tokens: number;
+  total_tokens: number;
+  avg_cost_per_request: number;
+  days_active: number;
+}
+
+export interface OpenRouterOverviewResponse {
+  configured: boolean;
+  management_configured: boolean;
+  web_url: string;
+  credits: OpenRouterCredits | null;
+  key_info: OpenRouterKeyInfo | null;
+  activity_summary: OpenRouterActivitySummary | null;
+  daily_activity: OpenRouterDailyActivity[];
+  model_breakdown: OpenRouterModelUsage[];
+  managed_keys: OpenRouterManagedKey[];
+  snapshots: OpenRouterSnapshot[];
+  warnings: string[];
+  cached: boolean;
+  fetched_at: string | null;
+  error: string | null;
 }

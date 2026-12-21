@@ -969,6 +969,94 @@ def make_truenas_handler():
     return TrueNasHandler
 
 
+def make_openrouter_handler():
+    class OpenRouterHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/api/v1/key":
+                self._send_json(
+                    200,
+                    {
+                        "data": {
+                            "label": "sk-or-v1-mock...001",
+                            "is_management_key": False,
+                            "is_provisioning_key": False,
+                            "is_free_tier": False,
+                            "usage": 15.0,
+                            "usage_daily": 0.25,
+                            "usage_weekly": 1.0,
+                            "usage_monthly": 3.5,
+                            "allowed_data_regions": ["global"],
+                            "free_model_daily_requests": {
+                                "used": 2,
+                                "limit": 1000,
+                                "remaining": 998,
+                            },
+                            "data_policy": {
+                                "free_model_training_disabled": False,
+                                "paid_model_training_disabled": True,
+                                "zdr_required": {"openai": False},
+                            },
+                        }
+                    },
+                )
+                return
+            if self.path == "/api/v1/credits":
+                self._send_json(200, {"data": {"total_credits": 50.0, "total_usage": 15.0}})
+                return
+            if self.path == "/api/v1/activity":
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "date": "2026-12-20",
+                                "model": "openai/gpt-4o-mini",
+                                "provider_name": "OpenAI",
+                                "usage": 0.5,
+                                "requests": 10,
+                                "prompt_tokens": 1200,
+                                "completion_tokens": 400,
+                                "reasoning_tokens": 0,
+                            }
+                        ]
+                    },
+                )
+                return
+            if self.path == "/api/v1/keys":
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "name": "Mock Key",
+                                "label": "sk-or-v1-mock...001",
+                                "disabled": False,
+                                "usage": 15.0,
+                                "usage_daily": 0.25,
+                                "usage_weekly": 1.0,
+                                "usage_monthly": 3.5,
+                                "limit": None,
+                            }
+                        ]
+                    },
+                )
+                return
+            self._send_json(404, {"error": "not found"})
+
+    return OpenRouterHandler
+
+
 def http_json(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if payload is not None else {}
@@ -995,7 +1083,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
         assert resp.status == 200
         assert '<div id="root"></div>' in html
 
-    for spa_path in ("/actions/1", "/actions/app/1", "/proxies", "/containers/stacks/1"):
+    for spa_path in ("/actions/1", "/actions/app/1", "/proxies", "/containers/stacks/1", "/openrouter"):
         with urllib.request.urlopen(f"{base_url}{spa_path}", timeout=5) as resp:
             ctype = resp.headers.get("Content-Type", "")
             body = resp.read().decode("utf-8")
@@ -1005,7 +1093,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
 
     code, health = http_json(f"{base_url}/api/health")
     assert code == 200
-    for key in ("npm", "github", "proxmox", "portainer", "truenas"):
+    for key in ("npm", "github", "proxmox", "portainer", "truenas", "openrouter"):
         assert health[key]["configured"] is True
 
     code, proxies = http_json(f"{base_url}/api/proxies")
@@ -1272,6 +1360,16 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert sec["proxy_summary"]["configured"] is True
     assert sec["proxy_summary"]["total_enabled"] >= 1
 
+    code, or_data = http_json(f"{base_url}/api/openrouter/overview")
+    assert code == 200
+    assert or_data["configured"] is True
+    assert or_data["management_configured"] is True
+    assert or_data["error"] is None
+    assert or_data["credits"]["remaining_credits"] == 35.0
+    assert or_data["activity_summary"]["total_requests"] == 10
+    assert len(or_data["managed_keys"]) == 1
+    assert len(or_data["snapshots"]) >= 1
+
 
 def main() -> None:
     state = MockState()
@@ -1281,6 +1379,7 @@ def main() -> None:
     port_port = int(os.environ.get("MOCK_PORTAINER_PORT", "18104"))
     tn_port = int(os.environ.get("MOCK_TRUENAS_PORT", "18105"))
     wt_port = int(os.environ.get("MOCK_WATCHTOWER_PORT", "18106"))
+    or_port = int(os.environ.get("MOCK_OPENROUTER_PORT", "18107"))
 
     servers = [
         ThreadingHTTPServer(("127.0.0.1", npm_port), make_npm_handler(state)),
@@ -1289,6 +1388,7 @@ def main() -> None:
         ThreadingHTTPServer(("127.0.0.1", port_port), make_portainer_handler()),
         ThreadingHTTPServer(("127.0.0.1", tn_port), make_truenas_handler()),
         ThreadingHTTPServer(("127.0.0.1", wt_port), make_watchtower_handler()),
+        ThreadingHTTPServer(("127.0.0.1", or_port), make_openrouter_handler()),
     ]
     for srv in servers:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1331,6 +1431,9 @@ def main() -> None:
                 "WATCHTOWER_URL": f"http://127.0.0.1:{wt_port}",
                 "WATCHTOWER_HTTP_API_TOKEN": "mock-wt-token",
                 "WATCHTOWER_SCHEDULE_LABEL": "Daily 4:00 AM PT",
+                "OPENROUTER_API_URL": f"http://127.0.0.1:{or_port}/api/v1",
+                "OPENROUTER_API_KEY": "mock-or-key",
+                "OPENROUTER_MANAGEMENT_KEY": "mock-or-mgmt",
                 "HOST_PROC_MEMINFO_PATH": str(meminfo_file),
                 "HOST_PROXMOX_VMID": "100",
                 "DATA_DIR": tmp_ctx.name,
