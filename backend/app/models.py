@@ -697,6 +697,7 @@ class HealthResponse(BaseModel):
     portainer: IntegrationStatus
     truenas: IntegrationStatus
     watchtower: IntegrationStatus | None = None
+    openrouter: IntegrationStatus | None = None
 
 
 class AuthStatusResponse(BaseModel):
@@ -798,3 +799,122 @@ class SecurityOverviewResponse(BaseModel):
     github_configured: bool = False
     errors: list[str] = Field(default_factory=list)
     fetched_at: str
+
+
+class OpenRouterCredits(BaseModel):
+    total_credits: float = 0.0
+    total_usage: float = 0.0
+    remaining_credits: float = 0.0
+    used_percent: float = 0.0
+
+
+class OpenRouterFreeQuota(BaseModel):
+    used: int = 0
+    limit: int = 0
+    remaining: int = 0
+
+
+class OpenRouterDataPolicy(BaseModel):
+    free_model_training_disabled: bool | None = None
+    paid_model_training_disabled: bool | None = None
+    zdr_required: dict[str, bool] = Field(default_factory=dict)
+
+
+class OpenRouterKeyInfo(BaseModel):
+    label: str | None = None
+    is_management_key: bool = False
+    is_provisioning_key: bool = False
+    is_free_tier: bool = False
+    limit: float | None = None
+    limit_reset: str | None = None
+    limit_remaining: float | None = None
+    usage: float = 0.0
+    usage_daily: float = 0.0
+    usage_weekly: float = 0.0
+    usage_monthly: float = 0.0
+    byok_usage: float = 0.0
+    byok_usage_daily: float = 0.0
+    byok_usage_weekly: float = 0.0
+    byok_usage_monthly: float = 0.0
+    expires_at: str | None = None
+    allowed_data_regions: list[str] = Field(default_factory=list)
+    effective_budget: float | None = None
+    budgets: list[dict[str, object]] = Field(default_factory=list)
+    free_model_daily_requests: OpenRouterFreeQuota | None = None
+    data_policy: OpenRouterDataPolicy | None = None
+
+
+class OpenRouterDailyActivity(BaseModel):
+    date: str
+    usage: float = 0.0
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+
+
+class OpenRouterModelUsage(BaseModel):
+    model: str
+    providers: list[str] = Field(default_factory=list)
+    usage: float = 0.0
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    share_percent: float = 0.0
+
+
+class OpenRouterManagedKey(BaseModel):
+    name: str | None = None
+    label: str | None = None
+    disabled: bool = False
+    limit: float | None = None
+    limit_remaining: float | None = None
+    limit_reset: str | None = None
+    usage: float = 0.0
+    usage_daily: float = 0.0
+    usage_weekly: float = 0.0
+    usage_monthly: float = 0.0
+    expires_at: str | None = None
+
+
+class OpenRouterSnapshot(BaseModel):
+    date_utc: str
+    total_credits: float | None = None
+    total_usage: float | None = None
+    remaining_credits: float | None = None
+    usage_daily: float | None = None
+    usage_weekly: float | None = None
+    usage_monthly: float | None = None
+    key_usage_total: float | None = None
+    recorded_at: str
+
+
+class OpenRouterActivitySummary(BaseModel):
+    total_usage: float = 0.0
+    total_requests: int = 0
+    total_prompt_tokens: int = 0
+    total_completion_tokens: int = 0
+    total_reasoning_tokens: int = 0
+    total_tokens: int = 0
+    avg_cost_per_request: float = 0.0
+    days_active: int = 0
+
+
+class OpenRouterOverviewResponse(BaseModel):
+    configured: bool = False
+    management_configured: bool = False
+    web_url: str = "https://openrouter.ai/activity"
+    credits: OpenRouterCredits | None = None
+    key_info: OpenRouterKeyInfo | None = None
+    activity_summary: OpenRouterActivitySummary | None = None
+    daily_activity: list[OpenRouterDailyActivity] = Field(default_factory=list)
+    model_breakdown: list[OpenRouterModelUsage] = Field(default_factory=list)
+    managed_keys: list[OpenRouterManagedKey] = Field(default_factory=list)
+    snapshots: list[OpenRouterSnapshot] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    cached: bool = False
+    fetched_at: str | None = None
+    error: str | None = None

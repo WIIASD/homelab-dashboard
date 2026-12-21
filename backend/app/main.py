@@ -17,9 +17,20 @@ from app.auth import (
 )
 from app.config import Settings, load_settings
 from app.db import MetadataStore
-from app.routers import auth, health, issues, portainer, proxies, proxmox, security, truenas
+from app.routers import (
+    auth,
+    health,
+    issues,
+    openrouter,
+    portainer,
+    proxies,
+    proxmox,
+    security,
+    truenas,
+)
 from app.services.github_client import GitHubIssuesClient
 from app.services.npm_client import NpmClient
+from app.services.openrouter_client import OpenRouterClient
 from app.services.portainer_client import PortainerClient
 from app.services.proxmox_client import ProxmoxClient
 from app.services.truenas_client import TrueNasClient
@@ -34,6 +45,7 @@ def create_app(
     portainer_client: PortainerClient | None = None,
     truenas_client: TrueNasClient | None = None,
     watchtower_client: WatchtowerClient | None = None,
+    openrouter_client: OpenRouterClient | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
 
@@ -54,6 +66,7 @@ def create_app(
     app.state.portainer_client = portainer_client or PortainerClient(resolved_settings)
     app.state.truenas_client = truenas_client or TrueNasClient(resolved_settings)
     app.state.watchtower_client = watchtower_client or WatchtowerClient(resolved_settings)
+    app.state.openrouter_client = openrouter_client or OpenRouterClient(resolved_settings)
     app.state.session_secret = resolve_session_secret(resolved_settings)
     app.state.login_rate_limiter = LoginRateLimiter()
 
@@ -117,6 +130,7 @@ def create_app(
     app.include_router(portainer.router, prefix="/api")
     app.include_router(truenas.router, prefix="/api")
     app.include_router(security.router, prefix="/api")
+    app.include_router(openrouter.router, prefix="/api")
 
     static_dir: Path = resolved_settings.static_dir
     index_file = static_dir / "index.html"

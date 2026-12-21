@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Server,
   Shield,
+  Sparkles,
   Star,
 } from "lucide-react";
 import {
@@ -17,6 +18,7 @@ import {
   fetchHealth,
   fetchIssueLabels,
   fetchIssues,
+  fetchOpenRouterOverview,
   fetchPortainerContainers,
   fetchPortainerStacks,
   fetchProxmoxOverview,
@@ -30,6 +32,7 @@ import {
 } from "./api";
 import { ActionItemsPage } from "./components/ActionItemsPage";
 import { LoginScreen } from "./components/LoginScreen";
+import { OpenRouterPage, formatUsd } from "./components/OpenRouterPage";
 import { PortainerContainersPage } from "./components/PortainerContainersPage";
 import { ProxmoxSelection, ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
 import { ProxyDirectory } from "./components/ProxyDirectory";
@@ -43,6 +46,7 @@ import type {
   ContainerSummary,
   HealthResponse,
   IssueLabel,
+  OpenRouterOverviewResponse,
   PortainerContainer,
   PortainerStackSummary,
   ProxmoxGuest,
@@ -152,6 +156,11 @@ export function App() {
   const [securityOverview, setSecurityOverview] = useState<SecurityOverviewResponse | null>(null);
   const [securityLoading, setSecurityLoading] = useState(true);
   const [securityError, setSecurityError] = useState<string | null>(null);
+
+  const [openRouterOverview, setOpenRouterOverview] =
+    useState<OpenRouterOverviewResponse | null>(null);
+  const [openRouterLoading, setOpenRouterLoading] = useState(true);
+  const [openRouterError, setOpenRouterError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
@@ -345,6 +354,20 @@ export function App() {
     }
   }, []);
 
+  const loadOpenRouter = useCallback(async (refresh = false) => {
+    try {
+      const data = await fetchOpenRouterOverview(refresh);
+      setOpenRouterOverview(data);
+      setOpenRouterError(null);
+    } catch (err) {
+      setOpenRouterError(
+        err instanceof Error ? err.message : "Failed to load OpenRouter overview",
+      );
+    } finally {
+      setOpenRouterLoading(false);
+    }
+  }, []);
+
   const isReady = !authLoading && Boolean(authStatus && (!authStatus.auth_enabled || authStatus.authenticated));
 
   useEffect(() => {
@@ -389,6 +412,7 @@ export function App() {
     loadStacks();
     loadWatchtower();
     loadSecurity(false);
+    loadOpenRouter(false);
   }, [
     isReady,
     loadTrackedRepos,
@@ -398,6 +422,7 @@ export function App() {
     loadStacks,
     loadWatchtower,
     loadSecurity,
+    loadOpenRouter,
   ]);
 
   useEffect(() => {
@@ -443,6 +468,7 @@ export function App() {
       loadStacks(),
       loadWatchtower(),
       loadSecurity(true),
+      loadOpenRouter(true),
       fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
     ]);
     setRefreshing(false);
@@ -491,6 +517,10 @@ export function App() {
   );
   const securityOpen = securityOverview?.remediation.open ?? 0;
   const securityTotal = securityOverview?.remediation.total ?? 0;
+  const openRouterRemaining =
+    openRouterOverview?.configured && openRouterOverview.credits
+      ? openRouterOverview.credits.remaining_credits
+      : null;
 
   if (authLoading) {
     return (
@@ -587,11 +617,14 @@ export function App() {
         </div>
 
         {/* Navigation Tabs */}
-        <nav aria-label="Dashboard sections" className="mx-auto flex max-w-7xl gap-1 px-4 sm:px-6">
+        <nav
+          aria-label="Dashboard sections"
+          className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-4 sm:px-6"
+        >
           <button
             type="button"
             onClick={() => navigate("/")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "server"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
@@ -604,7 +637,7 @@ export function App() {
           <button
             type="button"
             onClick={() => navigate("/proxies")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "proxies"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
@@ -617,7 +650,7 @@ export function App() {
           <button
             type="button"
             onClick={() => navigate("/actions")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "actions"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
@@ -635,7 +668,7 @@ export function App() {
           <button
             type="button"
             onClick={() => navigate("/containers")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "containers"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
@@ -661,7 +694,7 @@ export function App() {
           <button
             type="button"
             onClick={() => navigate("/security")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "security"
                 ? "border-indigo-500 text-indigo-200"
                 : "border-transparent text-slate-400 hover:text-slate-200"
@@ -684,6 +717,32 @@ export function App() {
                   : securityOpen === 0
                     ? "✓"
                     : securityOpen}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate("/openrouter")}
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
+              route.tab === "openrouter"
+                ? "border-indigo-500 text-indigo-200"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            OpenRouter
+            {openRouterRemaining !== null && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                  openRouterRemaining < 5
+                    ? "bg-rose-500/20 text-rose-300"
+                    : openRouterRemaining < 10
+                      ? "bg-amber-500/20 text-amber-200"
+                      : "bg-emerald-500/20 text-emerald-300"
+                }`}
+              >
+                {formatUsd(openRouterRemaining)}
               </span>
             )}
           </button>
@@ -852,6 +911,20 @@ export function App() {
             onRefresh={async () => {
               setRefreshing(true);
               await loadSecurity(true);
+              setRefreshing(false);
+            }}
+          />
+        )}
+
+        {route.tab === "openrouter" && (
+          <OpenRouterPage
+            data={openRouterOverview}
+            loading={openRouterLoading}
+            error={openRouterError}
+            refreshing={refreshing}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await loadOpenRouter(true);
               setRefreshing(false);
             }}
           />

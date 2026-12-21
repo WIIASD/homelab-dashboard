@@ -18,6 +18,8 @@ describe("routes", () => {
     expect(parseRoute("/containers", "")).toEqual({ ...base, tab: "containers" });
     expect(parseRoute("/security", "")).toEqual({ ...base, tab: "security" });
     expect(parseRoute("/security/", "")).toEqual({ ...base, tab: "security" });
+    expect(parseRoute("/openrouter", "")).toEqual({ ...base, tab: "openrouter" });
+    expect(parseRoute("/openrouter/", "")).toEqual({ ...base, tab: "openrouter" });
     expect(parseRoute("/containers/stacks", "")).toEqual({
       ...base,
       tab: "containers",
@@ -92,6 +94,7 @@ describe("routes", () => {
     expect(parseRoute("/", "#/server")).toEqual({ ...base, tab: "server" });
     expect(parseRoute("/", "#/containers")).toEqual({ ...base, tab: "containers" });
     expect(parseRoute("/", "#/security")).toEqual({ ...base, tab: "security" });
+    expect(parseRoute("/", "#/openrouter")).toEqual({ ...base, tab: "openrouter" });
     expect(parseRoute("/", "#/containers/stacks/39")).toEqual({
       ...base,
       tab: "containers",

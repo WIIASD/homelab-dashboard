@@ -1,6 +1,6 @@
 import type { ProxmoxSelection } from "./components/ProxmoxStatusPage";
 
-export type ActiveTab = "server" | "proxies" | "actions" | "containers" | "security";
+export type ActiveTab = "server" | "proxies" | "actions" | "containers" | "security" | "openrouter";
 export type ContainersView = "containers" | "stacks";
 
 export interface RouteState {
@@ -51,6 +51,9 @@ export function parseRoute(pathname: string, hash: string): RouteState {
 
   if (path === "/security") {
     return { ...base, tab: "security" };
+  }
+  if (path === "/openrouter") {
+    return { ...base, tab: "openrouter" };
   }
   if (path === "/proxies") {
     return { ...base, tab: "proxies" };

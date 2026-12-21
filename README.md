@@ -29,6 +29,9 @@ Five focused tabs synced with clean URL paths:
 - **Security (`/security`) — Posture Checks & Remediation Progress**
   - Aggregates live security posture checks from the dashboard (`CSRF` & authentication status), Nginx Proxy Manager (`HTTPS`, `Force SSL`, exploit blocking, TLS certificate expiry, access lists), TrueNAS (alerts & pool health), and Portainer/Watchtower (container health & automated patching) via `/api/security/overview`.
   - Tracks security-labeled and `[P0]`–`[P3]` GitHub issues across all tracked repositories with resolved-issue, checklist, and per-tier progress bars, severity/state/repo filters, and direct links into Action Items.
+- **OpenRouter (`/openrouter`) — LLM Credits, Spend & Activity**
+  - Tracks account credit balance, depletion progress, active-key spend windows (today / week / month / all-time), optional key spend limits, free-model daily quota, data policy, and local SQLite daily UTC snapshots via `/api/openrouter/overview`.
+  - Automatically unlocks 30-day daily activity charts (spend / requests / tokens), searchable/sortable per-model & provider breakdowns, and a multi-key spend table when an optional read-only `OPENROUTER_MANAGEMENT_KEY` is configured.
 - **Build-Time Testing & Single-Container Packaging**
   - Multi-stage `Dockerfile` runs frontend typecheck + Vitest tests and backend pytest unit tests during `docker build`, then copies only production artifacts into a slim runtime image.
 
@@ -62,6 +65,12 @@ All personal hostnames, repos, and credentials are supplied at runtime via envir
 | `TRUENAS_WEB_URL` | Shortcut link URL for TrueNAS Web UI | `TRUENAS_URL` |
 | `TRUENAS_PROXMOX_VMID` | Proxmox VMID to enrich with TrueNAS status & ZFS ARC memory | — |
 | `TRUENAS_ENV_FILE` | Optional path to a mounted `.env` file providing TrueNAS variables | — |
+| `OPENROUTER_API_KEY` | OpenRouter API key for balance, spend windows, free quota, and policy | — |
+| `OPENROUTER_MANAGEMENT_KEY` | Optional read-only management key for 30-day activity, model breakdown, and keys table | — |
+| `OPENROUTER_ENV_FILE` | Optional path to a mounted `.env` file providing OpenRouter variables | — |
+| `OPENROUTER_API_URL` | OpenRouter API v1 base URL | `https://openrouter.ai/api/v1` |
+| `OPENROUTER_CACHE_TTL_SECONDS` | Server-side cache TTL for OpenRouter overview | `60` |
+| `OPENROUTER_WEB_URL` | Shortcut link URL for OpenRouter Activity | `https://openrouter.ai/activity` |
 | `HOST_PROC_MEMINFO_PATH` | Optional read-only path to host `/proc/meminfo` (e.g. `/host/proc/meminfo`) | — |
 | `HOST_PROXMOX_VMID` | Proxmox VMID to enrich with Linux real vs. page-cache memory | — |
 | `DATA_DIR` | Directory for `dashboard.db` SQLite metadata | `./data` |
