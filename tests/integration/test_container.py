@@ -1350,6 +1350,8 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert pve["nodes"][0]["disk_temperatures"][0]["temperature_c"] == 27
     assert pve["guests"][0]["name"] == "main-server"
     assert pve["guests"][0]["memory_breakdown"]["source"] == "linux_proc"
+    assert pve["guests"][0]["disk_usage"]["source"] == "linux_statvfs"
+    assert 0.0 <= pve["guests"][0]["disk_usage"]["used_percent"] <= 100.0
     assert pve["guests"][1]["name"] == "truenas"
     assert pve["guests"][1]["memory_breakdown"]["source"] == "truenas_zfs"
     assert pve["guests"][1]["truenas_summary"]["pools"][0]["name"] == "tank"
@@ -1364,6 +1366,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
     code, vm_detail = http_json(f"{base_url}/api/proxmox/nodes/pve1/qemu/100")
     assert code == 200
     assert vm_detail["bios"] == "ovmf"
+    assert vm_detail["disk_usage"]["source"] == "linux_statvfs"
     assert vm_detail["disks"][0]["key"] == "scsi0"
     assert vm_detail["snapshots"] == []
 
@@ -1559,6 +1562,7 @@ def main() -> None:
                 "OPENROUTER_API_KEY": "mock-or-key",
                 "OPENROUTER_MANAGEMENT_KEY": "mock-or-mgmt",
                 "HOST_PROC_MEMINFO_PATH": str(meminfo_file),
+                "HOST_DISK_PATH": tmp_ctx.name,
                 "HOST_PROXMOX_VMID": "100",
                 "DATA_DIR": tmp_ctx.name,
                 "STATIC_DIR": str(static_dir),

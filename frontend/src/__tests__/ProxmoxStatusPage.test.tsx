@@ -138,6 +138,15 @@ vi.mock("../api", async () => {
         swap_used: null,
         swap_total: null,
       },
+      disk_usage: {
+        source: "linux_statvfs",
+        mount_point: "/",
+        total: 490 * 1024 ** 3,
+        used: 295 * 1024 ** 3,
+        available: 175 * 1024 ** 3,
+        reserved: 20 * 1024 ** 3,
+        used_percent: 62.7,
+      },
       truenas: {
         version: "TrueNAS-13.0-U6.1",
         hostname: "nas.local",
@@ -239,6 +248,15 @@ const sampleGuests: ProxmoxGuest[] = [
       swap_used: 1 * 1024 ** 3,
       swap_total: 4 * 1024 ** 3,
     },
+    disk_usage: {
+      source: "linux_statvfs",
+      mount_point: "/",
+      total: 490 * 1024 ** 3,
+      used: 295 * 1024 ** 3,
+      available: 175 * 1024 ** 3,
+      reserved: 20 * 1024 ** 3,
+      used_percent: 62.7,
+    },
   },
 ];
 
@@ -275,6 +293,8 @@ describe("ProxmoxStatusPage", () => {
     );
     expect(screen.getByText("nvme0n1")).toBeInTheDocument();
     expect(screen.getByText("27°C")).toBeInTheDocument();
+    expect(screen.getByText(/62\.7%/)).toBeInTheDocument();
+    expect(screen.getByText(/Disk: 175\.0 GiB avail/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("heading", { name: "pve1" }));
     expect(onSelect).toHaveBeenCalledWith({ kind: "node", node: "pve1" });
@@ -330,6 +350,9 @@ describe("ProxmoxStatusPage", () => {
     expect(screen.getByText("scsi0")).toBeInTheDocument();
     expect(screen.getByText("pre-patch")).toBeInTheDocument();
     expect(screen.getByText(/ZFS ARC 5\.00 GiB/i)).toBeInTheDocument();
+    expect(screen.getByText("Root Disk Usage")).toBeInTheDocument();
+    expect(screen.getByText("Root Disk Avail")).toBeInTheDocument();
+    expect(screen.getByText("175.0 GiB")).toBeInTheDocument();
     expect(screen.getByText("TrueNAS Live Status")).toBeInTheDocument();
     expect(screen.getByText("Cert expired")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open TrueNAS Web UI/i })).toHaveAttribute(

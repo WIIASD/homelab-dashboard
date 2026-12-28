@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
-from app.models import MemoryBreakdown
+from app.models import DiskUsage, MemoryBreakdown
 
 
 def _pct(part: float, total: float) -> float:
@@ -68,4 +69,36 @@ def read_linux_meminfo(path: Path | None) -> MemoryBreakdown | None:
         cached_label="Page Cache",
         swap_used=swap_used,
         swap_total=swap_total,
+    )
+
+
+def read_linux_disk_usage(path: Path | None, mount_point: str = "/") -> DiskUsage | None:
+    """Read Linux filesystem disk usage via statvfs using df-style percentage."""
+    if path is None:
+        return None
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+
+    block_size = st.f_frsize or st.f_bsize
+    total = st.f_blocks * block_size
+    if total <= 0:
+        return None
+
+    free = st.f_bfree * block_size
+    available = st.f_bavail * block_size
+    used = max(0, total - free)
+    reserved = max(0, free - available)
+    usable_total = used + available
+    used_percent = _pct(used, usable_total if usable_total > 0 else total)
+
+    return DiskUsage(
+        source="linux_statvfs",
+        mount_point=mount_point,
+        total=total,
+        used=used,
+        available=available,
+        reserved=reserved,
+        used_percent=used_percent,
     )

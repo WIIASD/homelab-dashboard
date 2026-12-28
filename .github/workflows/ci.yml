@@ -104,6 +104,7 @@ jobs:
             -e OPENROUTER_API_KEY=mock-or-key \
             -e OPENROUTER_MANAGEMENT_KEY=mock-or-mgmt \
             -e HOST_PROC_MEMINFO_PATH=/proc/meminfo \
+            -e HOST_DISK_PATH=/data \
             -e HOST_PROXMOX_VMID=100 \
             homelab-dashboard:ci \
             uvicorn app.main:app --host 127.0.0.1 --port 18000

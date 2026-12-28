@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { fetchProxmoxGuestDetail, fetchProxmoxNodeDetail } from "../api";
 import type {
+  DiskUsage,
   MemoryBreakdown,
   ProxmoxGuest,
   ProxmoxGuestDetailResponse,
@@ -86,6 +87,30 @@ function diskTempToneClass(tempC: number, diskType?: string): string {
 
 function shortDevName(devpath: string): string {
   return devpath.replace(/^\/dev\//, "");
+}
+
+function resolveGuestDisk(
+  guest: ProxmoxGuest,
+  detailDiskUsage?: DiskUsage | null,
+): { used: number; total: number; available: number | null; percent: number } | null {
+  const usage = detailDiskUsage ?? guest.disk_usage ?? null;
+  if (usage && usage.total > 0) {
+    return {
+      used: usage.used,
+      total: usage.total,
+      available: usage.available,
+      percent: usage.used_percent,
+    };
+  }
+  if (guest.disk_used > 0 && guest.disk_total > 0) {
+    return {
+      used: guest.disk_used,
+      total: guest.disk_total,
+      available: Math.max(0, guest.disk_total - guest.disk_used),
+      percent: Math.round((guest.disk_used / guest.disk_total) * 1000) / 10,
+    };
+  }
+  return null;
 }
 
 function MetricBar({
@@ -794,37 +819,59 @@ export function ProxmoxStatusPage({
         ) : g && guestDetail ? (
           <>
             {/* Live metrics & runtime */}
-            <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
-              <div className="grid gap-5 md:grid-cols-2">
-                <MetricBar label="CPU" percent={g.cpu_percent} detail={`${g.maxcpu} vCPU`} />
-                {memBreakdown ? (
-                  <StackedMemoryBar breakdown={memBreakdown} />
-                ) : (
-                  <MetricBar
-                    label="Memory (incl. OS cache)"
-                    percent={g.mem_percent}
-                    detail={`${formatBytes(g.mem_used)} / ${formatBytes(g.mem_total)}`}
-                  />
-                )}
-              </div>
+            {(() => {
+              const diskUsage = guestDetail.disk_usage ?? g.disk_usage ?? null;
+              const guestDisk = resolveGuestDisk(g, diskUsage);
+              return (
+                <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+                  <div className={`grid gap-5 ${guestDisk ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+                    <MetricBar label="CPU" percent={g.cpu_percent} detail={`${g.maxcpu} vCPU`} />
+                    {memBreakdown ? (
+                      <StackedMemoryBar breakdown={memBreakdown} />
+                    ) : (
+                      <MetricBar
+                        label="Memory (incl. OS cache)"
+                        percent={g.mem_percent}
+                        detail={`${formatBytes(g.mem_used)} / ${formatBytes(g.mem_total)}`}
+                      />
+                    )}
+                    {guestDisk && (
+                      <MetricBar
+                        label="Root Disk"
+                        percent={guestDisk.percent}
+                        detail={`${formatBytes(guestDisk.used)} / ${formatBytes(guestDisk.total)}`}
+                      />
+                    )}
+                  </div>
 
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                <SpecRow label="Status" value={guestDetail.qmpstatus ?? g.status} />
-                <SpecRow label="Uptime" value={formatUptime(g.uptime)} />
-                <SpecRow label="Allocated Disk" value={formatBytes(g.disk_total)} />
-                <SpecRow label="PID" value={guestDetail.pid} />
-                <SpecRow
-                  label="Network I/O"
-                  value={`↓${formatBytes(g.netin)} / ↑${formatBytes(g.netout)}`}
-                />
-                <SpecRow
-                  label="Disk I/O"
-                  value={`R ${formatBytes(g.diskread)} / W ${formatBytes(g.diskwrite)}`}
-                />
-                <SpecRow label="Running QEMU" value={guestDetail.running_qemu} />
-                <SpecRow label="Running Machine" value={guestDetail.running_machine} />
-              </div>
-            </section>
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <SpecRow label="Status" value={guestDetail.qmpstatus ?? g.status} />
+                    <SpecRow label="Uptime" value={formatUptime(g.uptime)} />
+                    <SpecRow label="Allocated Disk" value={formatBytes(g.disk_total)} />
+                    {diskUsage && (
+                      <SpecRow
+                        label="Root Disk Usage"
+                        value={`${formatBytes(diskUsage.used)} / ${formatBytes(diskUsage.total)} (${diskUsage.used_percent.toFixed(1)}%)`}
+                      />
+                    )}
+                    {diskUsage && (
+                      <SpecRow label="Root Disk Avail" value={formatBytes(diskUsage.available)} />
+                    )}
+                    <SpecRow label="PID" value={guestDetail.pid} />
+                    <SpecRow
+                      label="Network I/O"
+                      value={`↓${formatBytes(g.netin)} / ↑${formatBytes(g.netout)}`}
+                    />
+                    <SpecRow
+                      label="Disk I/O"
+                      value={`R ${formatBytes(g.diskread)} / W ${formatBytes(g.diskwrite)}`}
+                    />
+                    <SpecRow label="Running QEMU" value={guestDetail.running_qemu} />
+                    <SpecRow label="Running Machine" value={guestDetail.running_machine} />
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* TrueNAS Live Section */}
             {tn && <TrueNasDetailSection truenas={tn} />}
@@ -1173,84 +1220,103 @@ export function ProxmoxStatusPage({
               </div>
 
               <div className="grid gap-4 md:grid-cols-2">
-                {guests.map((guest) => (
-                  <button
-                    key={guest.id}
-                    type="button"
-                    onClick={() =>
-                      onSelect({
-                        kind: "guest",
-                        node: guest.node,
-                        guestType: guest.type,
-                        vmid: guest.vmid,
-                      })
-                    }
-                    className="group flex w-full flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 text-left transition hover:border-indigo-500/50 hover:bg-slate-900"
-                  >
-                    <div className="w-full">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`h-2 w-2 rounded-full ${
-                                guest.status === "running" ? "bg-emerald-400" : "bg-slate-500"
-                              }`}
-                            />
-                            <h3 className="text-base font-semibold text-slate-100 group-hover:text-indigo-200">
-                              {guest.name}
-                            </h3>
-                            <span className="rounded-md border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
-                              {guest.type} {guest.vmid}
-                            </span>
+                {guests.map((guest) => {
+                  const guestDisk = resolveGuestDisk(guest);
+                  return (
+                    <button
+                      key={guest.id}
+                      type="button"
+                      onClick={() =>
+                        onSelect({
+                          kind: "guest",
+                          node: guest.node,
+                          guestType: guest.type,
+                          vmid: guest.vmid,
+                        })
+                      }
+                      className="group flex w-full flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 text-left transition hover:border-indigo-500/50 hover:bg-slate-900"
+                    >
+                      <div className="w-full">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`h-2 w-2 rounded-full ${
+                                  guest.status === "running" ? "bg-emerald-400" : "bg-slate-500"
+                                }`}
+                              />
+                              <h3 className="text-base font-semibold text-slate-100 group-hover:text-indigo-200">
+                                {guest.name}
+                              </h3>
+                              <span className="rounded-md border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+                                {guest.type} {guest.vmid}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-400">
+                              Node: <span className="font-mono text-slate-300">{guest.node}</span> ·
+                              Uptime:{" "}
+                              <span className="font-mono text-slate-300">
+                                {formatUptime(guest.uptime)}
+                              </span>
+                            </p>
                           </div>
-                          <p className="mt-1 text-xs text-slate-400">
-                            Node: <span className="font-mono text-slate-300">{guest.node}</span> ·
-                            Uptime:{" "}
-                            <span className="font-mono text-slate-300">
-                              {formatUptime(guest.uptime)}
-                            </span>
-                          </p>
+
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-indigo-300">
+                            Details
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </span>
                         </div>
 
-                        <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-indigo-300">
-                          Details
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </span>
-                      </div>
-
-                      <div className="mt-4 space-y-3.5">
-                        <MetricBar
-                          label="CPU"
-                          percent={guest.cpu_percent}
-                          detail={`${guest.maxcpu} vCPU`}
-                        />
-                        {guest.memory_breakdown ? (
-                          <StackedMemoryBar breakdown={guest.memory_breakdown} />
-                        ) : (
+                        <div className="mt-4 space-y-3.5">
                           <MetricBar
-                            label="Memory (incl. OS cache)"
-                            percent={guest.mem_percent}
-                            detail={`${formatBytes(guest.mem_used)} / ${formatBytes(guest.mem_total)}`}
+                            label="CPU"
+                            percent={guest.cpu_percent}
+                            detail={`${guest.maxcpu} vCPU`}
                           />
+                          {guest.memory_breakdown ? (
+                            <StackedMemoryBar breakdown={guest.memory_breakdown} />
+                          ) : (
+                            <MetricBar
+                              label="Memory (incl. OS cache)"
+                              percent={guest.mem_percent}
+                              detail={`${formatBytes(guest.mem_used)} / ${formatBytes(guest.mem_total)}`}
+                            />
+                          )}
+                          {guestDisk && (
+                            <MetricBar
+                              label="Root Disk"
+                              percent={guestDisk.percent}
+                              detail={`${formatBytes(guestDisk.used)} / ${formatBytes(guestDisk.total)}`}
+                            />
+                          )}
+                        </div>
+
+                        {guest.truenas_summary && (
+                          <TrueNasCardStrip summary={guest.truenas_summary} />
                         )}
                       </div>
 
-                      {guest.truenas_summary && (
-                        <TrueNasCardStrip summary={guest.truenas_summary} />
-                      )}
-                    </div>
-
-                    <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 font-mono text-[11px] text-slate-400">
-                      <span className="inline-flex items-center gap-1">
-                        <HardDrive className="h-3 w-3 text-slate-500" />
-                        Disk: {formatBytes(guest.disk_total)}
-                      </span>
-                      <span>
-                        Net ↓{formatBytes(guest.netin)} ↑{formatBytes(guest.netout)}
-                      </span>
-                    </div>
-                  </button>
-                ))}
+                      <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 font-mono text-[11px] text-slate-400">
+                        <span
+                          className="inline-flex items-center gap-1"
+                          title={
+                            guest.disk_usage
+                              ? `Allocated: ${formatBytes(guest.disk_total)}`
+                              : undefined
+                          }
+                        >
+                          <HardDrive className="h-3 w-3 text-slate-500" />
+                          {guest.disk_usage
+                            ? `Disk: ${formatBytes(guest.disk_usage.available)} avail`
+                            : `Disk: ${formatBytes(guest.disk_total)}`}
+                        </span>
+                        <span>
+                          Net ↓{formatBytes(guest.netin)} ↑{formatBytes(guest.netout)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           )}

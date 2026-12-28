@@ -247,6 +247,16 @@ class MemoryBreakdown(BaseModel):
     swap_total: int | None = None
 
 
+class DiskUsage(BaseModel):
+    source: Literal["linux_statvfs"]
+    mount_point: str = "/"
+    total: int
+    used: int
+    available: int
+    reserved: int = 0
+    used_percent: float
+
+
 class TrueNasPool(BaseModel):
     name: str
     status: str
@@ -319,6 +329,7 @@ class ProxmoxGuest(BaseModel):
     diskwrite: int = 0
     web_url: str | None = None
     memory_breakdown: MemoryBreakdown | None = None
+    disk_usage: DiskUsage | None = None
     truenas_summary: TrueNasSummary | None = None
 
 
@@ -422,6 +433,7 @@ class ProxmoxGuestDetailResponse(BaseModel):
     web_url: str | None = None
     fetched_at: str
     memory_breakdown: MemoryBreakdown | None = None
+    disk_usage: DiskUsage | None = None
     truenas: TrueNasSummary | None = None
 
 

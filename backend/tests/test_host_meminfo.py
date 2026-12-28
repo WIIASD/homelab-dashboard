@@ -1,6 +1,8 @@
 from pathlib import Path
+from types import SimpleNamespace
 
-from app.services.host_meminfo import read_linux_meminfo
+from app.config import load_settings
+from app.services.host_meminfo import read_linux_disk_usage, read_linux_meminfo
 
 
 def test_read_linux_meminfo_parses_apps_vs_page_cache_and_swap(tmp_path: Path) -> None:
@@ -36,3 +38,40 @@ def test_read_linux_meminfo_parses_apps_vs_page_cache_and_swap(tmp_path: Path) -
 
     assert read_linux_meminfo(tmp_path / "missing") is None
     assert read_linux_meminfo(None) is None
+
+
+def test_read_linux_disk_usage_uses_df_formula_and_handles_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    real = read_linux_disk_usage(tmp_path)
+    assert real is not None
+    assert real.source == "linux_statvfs"
+    assert real.total > 0
+    assert 0.0 <= real.used_percent <= 100.0
+
+    # Simulate ext4 root filesystem with reserved blocks matching df calculation
+    fake_stat = SimpleNamespace(
+        f_frsize=4096,
+        f_bsize=4096,
+        f_blocks=1000,  # 1000 blocks total
+        f_bfree=400,  # 600 used
+        f_bavail=350,  # 350 avail, 50 reserved -> df: 600 / (600 + 350) = 63.2%
+    )
+    monkeypatch.setattr("app.services.host_meminfo.os.statvfs", lambda _p: fake_stat)
+    disk = read_linux_disk_usage(tmp_path, mount_point="/")
+    assert disk is not None
+    assert disk.total == 1000 * 4096
+    assert disk.used == 600 * 4096
+    assert disk.available == 350 * 4096
+    assert disk.reserved == 50 * 4096
+    assert disk.used_percent == 63.2
+
+    monkeypatch.undo()
+    assert read_linux_disk_usage(tmp_path / "missing") is None
+    assert read_linux_disk_usage(None) is None
+
+
+def test_load_settings_reads_host_disk_path(tmp_path: Path) -> None:
+    settings = load_settings({"HOST_DISK_PATH": str(tmp_path), "HOST_PROXMOX_VMID": "100"})
+    assert settings.host_disk_path == tmp_path
+    assert settings.host_proxmox_vmid == 100

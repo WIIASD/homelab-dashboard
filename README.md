@@ -75,7 +75,8 @@ All personal hostnames, repos, and credentials are supplied at runtime via envir
 | `OPENROUTER_CACHE_TTL_SECONDS` | Server-side cache TTL for OpenRouter overview | `60` |
 | `OPENROUTER_WEB_URL` | Shortcut link URL for OpenRouter Activity | `https://openrouter.ai/activity` |
 | `HOST_PROC_MEMINFO_PATH` | Optional read-only path to host `/proc/meminfo` (e.g. `/host/proc/meminfo`) | — |
-| `HOST_PROXMOX_VMID` | Proxmox VMID to enrich with Linux real vs. page-cache memory | — |
+| `HOST_DISK_PATH` | Optional path on the host root filesystem (e.g. `/data`) to read VM root disk usage via `statvfs` | — |
+| `HOST_PROXMOX_VMID` | Proxmox VMID to enrich with Linux real vs. page-cache memory and root disk usage | — |
 | `DATA_DIR` | Directory for `dashboard.db` SQLite metadata | `./data` |
 
 ## Local Development
