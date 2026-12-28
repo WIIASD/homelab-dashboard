@@ -559,6 +559,59 @@ export function App() {
     }
   };
 
+  const handleIssueReadStateChange = useCallback(
+    (issueNumber: number, unread: boolean, lastReadAt: string | null) => {
+      let delta = 0;
+      setIssues((prev) =>
+        prev.map((item) => {
+          if (item.number !== issueNumber) return item;
+          const prevUnread = Boolean(item.unread);
+          if (item.state === "open" && prevUnread !== unread) {
+            delta = unread ? 1 : -1;
+          }
+          return { ...item, unread, last_read_at: lastReadAt };
+        }),
+      );
+      if (delta !== 0) {
+        const targetSlug = activeRepo?.slug ?? null;
+        setTrackedRepos((prev) =>
+          prev.map((r) => {
+            const matches = targetSlug ? r.slug === targetSlug : r.is_default;
+            if (!matches || r.unread_count === null || r.unread_count === undefined) return r;
+            return { ...r, unread_count: Math.max(0, r.unread_count + delta) };
+          }),
+        );
+      }
+      loadTrackedRepos();
+    },
+    [activeRepo, loadTrackedRepos],
+  );
+
+  const handleRepoMarkedAllRead = useCallback(
+    (readAllBefore: string) => {
+      setIssues((prev) =>
+        prev.map((item) => ({ ...item, unread: false, last_read_at: readAllBefore })),
+      );
+      const targetSlug = activeRepo?.slug ?? null;
+      setTrackedRepos((prev) =>
+        prev.map((r) => {
+          const matches = targetSlug ? r.slug === targetSlug : r.is_default;
+          if (!matches) return r;
+          return { ...r, unread_count: 0 };
+        }),
+      );
+      loadTrackedRepos();
+    },
+    [activeRepo, loadTrackedRepos],
+  );
+
+  const unreadIssueCount = useMemo(() => {
+    if (trackedRepos.some((r) => r.unread_count !== undefined && r.unread_count !== null)) {
+      return trackedRepos.reduce((acc, r) => acc + (r.unread_count ?? 0), 0);
+    }
+    return issues.filter((i) => i.unread).length;
+  }, [trackedRepos, issues]);
+
   const pinnedProxies = useMemo(() => proxies.filter((p) => p.pinned), [proxies]);
   const primaryNode = pveNodes[0];
   const securityP0Open = useMemo(
@@ -712,6 +765,16 @@ export function App() {
             {openIssueCount > 0 && (
               <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                 {openIssueCount}
+              </span>
+            )}
+            {unreadIssueCount > 0 && (
+              <span
+                title={`${unreadIssueCount} unread open issues`}
+                aria-label={`${unreadIssueCount} unread action items`}
+                className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+                {unreadIssueCount}
               </span>
             )}
           </button>
@@ -892,6 +955,8 @@ export function App() {
             onLabelsFilterChange={setIssueLabels}
             onIssueQueryChange={setIssueQuery}
             onSelectIssue={handleSelectIssue}
+            onIssueReadStateChange={handleIssueReadStateChange}
+            onRepoMarkedAllRead={handleRepoMarkedAllRead}
             onRefresh={async () => {
               setRefreshing(true);
               await Promise.all([

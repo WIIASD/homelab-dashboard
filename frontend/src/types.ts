@@ -134,6 +134,8 @@ export interface ActionItem {
   comments: number;
   created_at: string;
   updated_at: string;
+  unread?: boolean;
+  last_read_at?: string | null;
 }
 
 export interface IssueComment {
@@ -159,7 +161,20 @@ export interface ActionItemListResponse {
   repo: string | null;
   repo_slug?: string | null;
   repo_url: string | null;
+  unread_count?: number;
   error: string | null;
+}
+
+export interface IssueReadStateResponse {
+  repo: string;
+  number: number;
+  unread: boolean;
+  last_read_at: string | null;
+}
+
+export interface MarkAllReadResponse {
+  repo: string;
+  read_all_before: string;
 }
 
 export interface TrackedIssueRepoStatus {
@@ -172,6 +187,7 @@ export interface TrackedIssueRepoStatus {
   repo_url: string;
   is_private: boolean | null;
   open_count: number | null;
+  unread_count?: number | null;
   error: string | null;
 }
 

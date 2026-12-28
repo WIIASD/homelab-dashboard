@@ -369,13 +369,17 @@ class GitHubIssuesClient:
         query: str | None = None,
         assignee: str | None = None,
         repo: str | None = None,
+        sort: str = "updated",
+        direction: str = "desc",
     ) -> list[ActionItem]:
         token, target_repo = self._ensure_configured(repo)
+        safe_sort = sort if sort in ("updated", "created", "comments") else "updated"
+        safe_direction = direction if direction in ("desc", "asc") else "desc"
         params: dict[str, Any] = {
             "state": state if state in ("open", "closed", "all") else "open",
             "per_page": 100,
-            "sort": "updated",
-            "direction": "desc",
+            "sort": safe_sort,
+            "direction": safe_direction,
         }
         normalized_labels = _normalize_label_filters(label=label, labels=labels)
         if normalized_labels:

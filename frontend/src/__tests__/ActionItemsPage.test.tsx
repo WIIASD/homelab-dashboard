@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
   addTrackedIssueRepo,
+  fetchIssueDetail,
+  markAllIssuesRead,
   removeTrackedIssueRepo,
+  setIssueReadState,
 } from "../api";
 import { ActionItemsPage } from "../components/ActionItemsPage";
 import type { ActionItem, IssueLabel, TrackedIssueRepoStatus } from "../types";
@@ -34,6 +37,16 @@ vi.mock("../api", async () => {
       error: null,
     }),
     removeTrackedIssueRepo: vi.fn().mockResolvedValue(undefined),
+    setIssueReadState: vi.fn().mockImplementation(async (number: number, options?: { unread?: boolean }) => ({
+      repo: "owner/ops",
+      number,
+      unread: Boolean(options?.unread),
+      last_read_at: "2026-01-03T00:00:00+00:00",
+    })),
+    markAllIssuesRead: vi.fn().mockResolvedValue({
+      repo: "owner/ops",
+      read_all_before: "2026-01-03T00:00:00+00:00",
+    }),
     fetchIssueDetail: vi.fn().mockResolvedValue({
       item: {
         number: 42,
@@ -411,5 +424,274 @@ describe("ActionItemsPage", () => {
     await user.selectOptions(select, "all");
     expect(screen.getByText("Assigned to Alice")).toBeInTheDocument();
     expect(screen.getByText("Unassigned task")).toBeInTheDocument();
+  });
+
+  it("shows unread dots, filters unread items, toggles read state, and marks all read", async () => {
+    const user = userEvent.setup();
+    const onIssueReadStateChange = vi.fn();
+    const onRepoMarkedAllRead = vi.fn();
+    const mixedIssues: ActionItem[] = [
+      {
+        ...sampleIssues[0],
+        number: 10,
+        title: "Unread task",
+        unread: true,
+        updated_at: "2026-01-02T00:00:00Z",
+      },
+      {
+        ...sampleIssues[0],
+        number: 11,
+        title: "Already read task",
+        unread: false,
+        updated_at: "2026-01-01T12:00:00Z",
+      },
+    ];
+
+    const { rerender } = render(
+      <ActionItemsPage
+        items={mixedIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onIssueReadStateChange={onIssueReadStateChange}
+        onRepoMarkedAllRead={onRepoMarkedAllRead}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByLabelText("Unread issue")).toHaveLength(1);
+    const unreadBtn = screen.getByRole("button", { name: "Unread (1)" });
+    await user.click(unreadBtn);
+    expect(unreadBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Unread task")).toBeInTheDocument();
+    expect(screen.queryByText("Already read task")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Mark issue #10 as read" }));
+    await waitFor(() => {
+      expect(setIssueReadState).toHaveBeenCalledWith(10, {
+        repo: null,
+        unread: false,
+        seen_updated_at: "2026-01-02T00:00:00Z",
+      });
+    });
+    expect(onIssueReadStateChange).toHaveBeenCalledWith(10, false, "2026-01-03T00:00:00+00:00");
+
+    await user.click(screen.getByRole("button", { name: "Mark all read" }));
+    await waitFor(() => {
+      expect(markAllIssuesRead).toHaveBeenCalledWith({
+        repo: null,
+        up_to: "2026-01-02T00:00:00Z",
+      });
+    });
+    expect(onRepoMarkedAllRead).toHaveBeenCalledWith("2026-01-03T00:00:00+00:00");
+
+    rerender(
+      <ActionItemsPage
+        items={[{ ...mixedIssues[1], unread: false }]}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("No unread open action items")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear unread filter" }));
+    expect(screen.getByText("Already read task")).toBeInTheDocument();
+  });
+
+  it("auto-marks unread issue read on detail open and shows New since last visit divider", async () => {
+    const user = userEvent.setup();
+    const onIssueReadStateChange = vi.fn();
+    vi.mocked(fetchIssueDetail).mockResolvedValueOnce({
+      item: {
+        ...sampleIssues[0],
+        number: 77,
+        title: "Unread detail issue",
+        unread: true,
+        last_read_at: "2026-01-02T01:00:00+00:00",
+        updated_at: "2026-01-02T05:00:00Z",
+      },
+      comments: [
+        {
+          id: 101,
+          author: "alice",
+          body: "Old comment before visit.",
+          html_url: "https://github.com/owner/ops/issues/77#issuecomment-101",
+          created_at: "2026-01-02T00:30:00Z",
+          updated_at: "2026-01-02T00:30:00Z",
+        },
+        {
+          id: 102,
+          author: "bob",
+          body: "Fresh comment after visit.",
+          html_url: "https://github.com/owner/ops/issues/77#issuecomment-102",
+          created_at: "2026-01-02T02:00:00Z",
+          updated_at: "2026-01-02T02:00:00Z",
+        },
+      ],
+      repo: "owner/ops",
+      repo_url: "https://github.com/owner/ops",
+    });
+
+    render(
+      <ActionItemsPage
+        items={sampleIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={77}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onIssueReadStateChange={onIssueReadStateChange}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fresh comment after visit.")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("separator", { name: "New since last visit" })).toBeInTheDocument();
+
+    const oldEl = document.getElementById("comment-101");
+    const newEl = document.getElementById("comment-102");
+    const sepEl = screen.getByRole("separator", { name: "New since last visit" });
+    expect(
+      Boolean(oldEl && (oldEl.compareDocumentPosition(sepEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    ).toBe(true);
+    expect(
+      Boolean(newEl && (sepEl.compareDocumentPosition(newEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    ).toBe(true);
+
+    await waitFor(() => {
+      expect(setIssueReadState).toHaveBeenCalledWith(77, {
+        repo: null,
+        unread: false,
+        seen_updated_at: "2026-01-02T05:00:00Z",
+      });
+    });
+    expect(onIssueReadStateChange).toHaveBeenCalledWith(77, false, "2026-01-03T00:00:00+00:00");
+
+    const markUnreadBtn = await screen.findByRole("button", { name: "Mark issue #77 as unread" });
+    await user.click(markUnreadBtn);
+    await waitFor(() => {
+      expect(setIssueReadState).toHaveBeenLastCalledWith(77, {
+        repo: null,
+        unread: true,
+        seen_updated_at: "2026-01-02T05:00:00Z",
+      });
+    });
+    expect(onIssueReadStateChange).toHaveBeenLastCalledWith(77, true, "2026-01-03T00:00:00+00:00");
+  });
+
+  it("sorts issues across all sort dropdown options", async () => {
+    const user = userEvent.setup();
+    const sortableIssues: ActionItem[] = [
+      {
+        ...sampleIssues[0],
+        number: 1,
+        title: "Alpha issue",
+        unread: false,
+        comments: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-05T00:00:00Z",
+      },
+      {
+        ...sampleIssues[0],
+        number: 2,
+        title: "Beta issue",
+        unread: true,
+        comments: 10,
+        created_at: "2026-01-03T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+      },
+      {
+        ...sampleIssues[0],
+        number: 3,
+        title: "Gamma issue",
+        unread: false,
+        comments: 4,
+        created_at: "2026-01-02T00:00:00Z",
+        updated_at: "2026-01-04T00:00:00Z",
+      },
+    ];
+
+    render(
+      <ActionItemsPage
+        items={sortableIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const getOrder = () =>
+      screen
+        .getAllByText(/^(Alpha|Beta|Gamma) issue$/)
+        .map((el) => el.textContent);
+
+    expect(getOrder()).toEqual(["Alpha issue", "Gamma issue", "Beta issue"]);
+
+    const sortSelect = screen.getByLabelText("Sort issues");
+    await user.selectOptions(sortSelect, "updated_asc");
+    expect(getOrder()).toEqual(["Beta issue", "Gamma issue", "Alpha issue"]);
+
+    await user.selectOptions(sortSelect, "created_desc");
+    expect(getOrder()).toEqual(["Beta issue", "Gamma issue", "Alpha issue"]);
+
+    await user.selectOptions(sortSelect, "created_asc");
+    expect(getOrder()).toEqual(["Alpha issue", "Gamma issue", "Beta issue"]);
+
+    await user.selectOptions(sortSelect, "comments_desc");
+    expect(getOrder()).toEqual(["Beta issue", "Gamma issue", "Alpha issue"]);
+
+    await user.selectOptions(sortSelect, "unread_first");
+    expect(getOrder()).toEqual(["Beta issue", "Alpha issue", "Gamma issue"]);
   });
 });
