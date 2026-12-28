@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
+  CheckCheck,
   CheckCircle2,
   CircleDot,
   ExternalLink,
   Lock,
+  Mail,
+  MailOpen,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -17,7 +20,9 @@ import {
   addTrackedIssueRepo,
   fetchAvailableGitHubRepos,
   fetchIssueDetail,
+  markAllIssuesRead,
   removeTrackedIssueRepo,
+  setIssueReadState,
 } from "../api";
 import type {
   ActionItem,
@@ -28,6 +33,14 @@ import type {
 } from "../types";
 import { MarkdownView } from "./MarkdownView";
 import { StatusBanner } from "./StatusBanner";
+
+type IssueSortKey =
+  | "updated_desc"
+  | "updated_asc"
+  | "created_desc"
+  | "created_asc"
+  | "comments_desc"
+  | "unread_first";
 
 interface ActionItemsPageProps {
   items: ActionItem[];
@@ -51,6 +64,12 @@ interface ActionItemsPageProps {
   onLabelsFilterChange: (labels: string[]) => void;
   onIssueQueryChange: (q: string) => void;
   onSelectIssue: (number: number | null) => void;
+  onIssueReadStateChange?: (
+    issueNumber: number,
+    unread: boolean,
+    lastReadAt: string | null,
+  ) => void;
+  onRepoMarkedAllRead?: (readAllBefore: string) => void;
   onRefresh: () => void;
 }
 
@@ -71,6 +90,11 @@ function formatDate(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
   return dt.toLocaleString();
+}
+
+function parseTimestampMs(iso: string): number {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
 }
 
 export function ActionItemsPage({
@@ -95,11 +119,15 @@ export function ActionItemsPage({
   onLabelsFilterChange,
   onIssueQueryChange,
   onSelectIssue,
+  onIssueReadStateChange,
+  onRepoMarkedAllRead,
   onRefresh,
 }: ActionItemsPageProps) {
   const [detail, setDetail] = useState<ActionItemDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailPreviousLastReadAt, setDetailPreviousLastReadAt] = useState<string | null>(null);
+  const [detailWasUnread, setDetailWasUnread] = useState(false);
 
   const [manageOpen, setManageOpen] = useState(false);
   const [newRepoName, setNewRepoName] = useState("");
@@ -111,10 +139,20 @@ export function ActionItemsPage({
   const [availableLoading, setAvailableLoading] = useState(false);
   const [availableFilter, setAvailableFilter] = useState("");
   const [assigneeFilter, setAssigneeFilter] = useState("all");
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<IssueSortKey>("updated_desc");
+  const [readBusyNumbers, setReadBusyNumbers] = useState<Set<number>>(() => new Set());
+  const [markAllBusy, setMarkAllBusy] = useState(false);
 
   useEffect(() => {
     setAssigneeFilter("all");
+    setUnreadOnly(false);
   }, [activeRepoSlug, stateFilter]);
+
+  const unreadInListCount = useMemo(
+    () => items.filter((item) => Boolean(item.unread)).length,
+    [items],
+  );
 
   const { availableAssignees, assignedCount, unassignedCount } = useMemo(() => {
     const counts = new Map<string, number>();
@@ -138,30 +176,94 @@ export function ActionItemsPage({
   }, [items]);
 
   const displayedItems = useMemo(() => {
-    if (assigneeFilter === "all") return items;
+    let filtered = items;
     if (assigneeFilter === "assigned") {
-      return items.filter((item) => (item.assignees ?? []).length > 0);
+      filtered = filtered.filter((item) => (item.assignees ?? []).length > 0);
+    } else if (assigneeFilter === "unassigned") {
+      filtered = filtered.filter((item) => (item.assignees ?? []).length === 0);
+    } else if (assigneeFilter !== "all") {
+      filtered = filtered.filter((item) =>
+        (item.assignees ?? []).some((a) => a.login.toLowerCase() === assigneeFilter.toLowerCase()),
+      );
     }
-    if (assigneeFilter === "unassigned") {
-      return items.filter((item) => (item.assignees ?? []).length === 0);
+    if (unreadOnly) {
+      filtered = filtered.filter((item) => Boolean(item.unread));
     }
-    return items.filter((item) =>
-      (item.assignees ?? []).some((a) => a.login.toLowerCase() === assigneeFilter.toLowerCase()),
-    );
-  }, [items, assigneeFilter]);
+
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      const updatedDiff = parseTimestampMs(b.updated_at) - parseTimestampMs(a.updated_at);
+      const tieBreak = updatedDiff !== 0 ? updatedDiff : b.number - a.number;
+      switch (sortBy) {
+        case "updated_asc": {
+          const diff = parseTimestampMs(a.updated_at) - parseTimestampMs(b.updated_at);
+          return diff !== 0 ? diff : b.number - a.number;
+        }
+        case "created_desc": {
+          const diff = parseTimestampMs(b.created_at) - parseTimestampMs(a.created_at);
+          return diff !== 0 ? diff : tieBreak;
+        }
+        case "created_asc": {
+          const diff = parseTimestampMs(a.created_at) - parseTimestampMs(b.created_at);
+          return diff !== 0 ? diff : tieBreak;
+        }
+        case "comments_desc": {
+          const diff = b.comments - a.comments;
+          return diff !== 0 ? diff : tieBreak;
+        }
+        case "unread_first": {
+          const unreadDiff = Number(Boolean(b.unread)) - Number(Boolean(a.unread));
+          return unreadDiff !== 0 ? unreadDiff : tieBreak;
+        }
+        case "updated_desc":
+        default:
+          return tieBreak;
+      }
+    });
+    return sorted;
+  }, [items, assigneeFilter, unreadOnly, sortBy]);
 
   useEffect(() => {
     if (selectedIssueNumber === null) {
       setDetail(null);
       setDetailError(null);
+      setDetailPreviousLastReadAt(null);
+      setDetailWasUnread(false);
       return;
     }
     let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
+    setDetailPreviousLastReadAt(null);
+    setDetailWasUnread(false);
     fetchIssueDetail(selectedIssueNumber, activeRepoSlug)
       .then((data) => {
-        if (!cancelled) setDetail(data);
+        if (cancelled) return;
+        setDetail(data);
+        setDetailPreviousLastReadAt(data.item.last_read_at ?? null);
+        setDetailWasUnread(Boolean(data.item.unread));
+        if (data.item.unread === true) {
+          setIssueReadState(data.item.number, {
+            repo: activeRepoSlug,
+            unread: false,
+            seen_updated_at: data.item.updated_at,
+          })
+            .then((res) => {
+              if (cancelled) return;
+              setDetail((prev) =>
+                prev && prev.item.number === data.item.number
+                  ? {
+                      ...prev,
+                      item: { ...prev.item, unread: false, last_read_at: res.last_read_at },
+                    }
+                  : prev,
+              );
+              onIssueReadStateChange?.(data.item.number, false, res.last_read_at ?? null);
+            })
+            .catch(() => {
+              // Ignore read-state persistence failures (e.g. read-only mode)
+            });
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -175,7 +277,80 @@ export function ActionItemsPage({
     return () => {
       cancelled = true;
     };
+    // onIssueReadStateChange intentionally omitted to avoid re-fetching detail on parent render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedIssueNumber, activeRepoSlug]);
+
+  const handleToggleIssueRead = async (
+    issueNumber: number,
+    nextUnread: boolean,
+    seenUpdatedAt?: string | null,
+  ) => {
+    setReadBusyNumbers((prev) => {
+      const next = new Set(prev);
+      next.add(issueNumber);
+      return next;
+    });
+    try {
+      const res = await setIssueReadState(issueNumber, {
+        repo: activeRepoSlug,
+        unread: nextUnread,
+        seen_updated_at: seenUpdatedAt ?? null,
+      });
+      setDetail((prev) =>
+        prev && prev.item.number === issueNumber
+          ? {
+              ...prev,
+              item: { ...prev.item, unread: res.unread, last_read_at: res.last_read_at },
+            }
+          : prev,
+      );
+      onIssueReadStateChange?.(issueNumber, res.unread, res.last_read_at ?? null);
+    } catch {
+      // Ignore read-state errors (e.g. read-only mode)
+    } finally {
+      setReadBusyNumbers((prev) => {
+        const next = new Set(prev);
+        next.delete(issueNumber);
+        return next;
+      });
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (markAllBusy) return;
+    setMarkAllBusy(true);
+    try {
+      let latestUpdatedAt: string | null = null;
+      let latestMs = -1;
+      for (const item of items) {
+        const ms = parseTimestampMs(item.updated_at);
+        if (ms > latestMs) {
+          latestMs = ms;
+          latestUpdatedAt = item.updated_at;
+        }
+      }
+      const res = await markAllIssuesRead({ repo: activeRepoSlug, up_to: latestUpdatedAt });
+      onRepoMarkedAllRead?.(res.read_all_before);
+    } catch {
+      // Ignore read-state errors (e.g. read-only mode)
+    } finally {
+      setMarkAllBusy(false);
+    }
+  };
+
+  const firstUnreadCommentId = useMemo(() => {
+    if (!detailWasUnread || !detailPreviousLastReadAt || !detail?.comments.length) {
+      return null;
+    }
+    const prevMs = Date.parse(detailPreviousLastReadAt);
+    if (Number.isNaN(prevMs)) return null;
+    const match = detail.comments.find((c) => {
+      const createdMs = Date.parse(c.created_at);
+      return !Number.isNaN(createdMs) && createdMs > prevMs;
+    });
+    return match ? match.id : null;
+  }, [detailWasUnread, detailPreviousLastReadAt, detail]);
 
   useEffect(() => {
     if (!manageOpen) return;
@@ -284,17 +459,46 @@ export function ActionItemsPage({
             Back to Action Items
           </button>
 
-          {issue?.html_url && (
-            <a
-              href={issue.html_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
-            >
-              Open in GitHub
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {issue && (
+              <button
+                type="button"
+                disabled={readBusyNumbers.has(issue.number)}
+                onClick={() =>
+                  handleToggleIssueRead(issue.number, !issue.unread, issue.updated_at)
+                }
+                aria-label={
+                  issue.unread
+                    ? `Mark issue #${issue.number} as read`
+                    : `Mark issue #${issue.number} as unread`
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                {issue.unread ? (
+                  <>
+                    <MailOpen className="h-3.5 w-3.5 text-sky-300" />
+                    Mark read
+                  </>
+                ) : (
+                  <>
+                    <Mail className="h-3.5 w-3.5 text-slate-400" />
+                    Mark unread
+                  </>
+                )}
+              </button>
+            )}
+            {issue?.html_url && (
+              <a
+                href={issue.html_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+              >
+                Open in GitHub
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
         </div>
 
         {detailLoading ? (
@@ -437,40 +641,55 @@ export function ActionItemsPage({
               {detail && detail.comments.length > 0 ? (
                 detail.comments.map((comment) => {
                   const isHighlighted = highlightedCommentId === comment.id;
+                  const showNewDivider = firstUnreadCommentId === comment.id;
                   return (
-                    <article
-                      key={comment.id}
-                      id={`comment-${comment.id}`}
-                      className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
-                        isHighlighted
-                          ? "border-indigo-500/70 bg-indigo-950/25 ring-1 ring-indigo-500/40"
-                          : "border-slate-800 bg-slate-900/65"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
-                        <span>
-                          <span className="font-semibold text-slate-200">{comment.author}</span>{" "}
-                          <a
-                            href={`#comment-${comment.id}`}
-                            className="ml-1 text-slate-500 hover:text-indigo-300 hover:underline"
-                          >
-                            {formatDate(comment.created_at)}
-                          </a>
-                        </span>
-                        <a
-                          href={comment.html_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-slate-500 hover:text-indigo-300"
-                          aria-label="Open comment on GitHub"
+                    <div key={comment.id} className="space-y-3">
+                      {showNewDivider && (
+                        <div
+                          role="separator"
+                          aria-label="New since last visit"
+                          className="flex items-center gap-3 py-1"
                         >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
-                      <div className="p-4">
-                        <MarkdownView content={comment.body} />
-                      </div>
-                    </article>
+                          <span className="h-px flex-1 bg-sky-500/40" />
+                          <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-medium text-sky-200">
+                            New since last visit
+                          </span>
+                          <span className="h-px flex-1 bg-sky-500/40" />
+                        </div>
+                      )}
+                      <article
+                        id={`comment-${comment.id}`}
+                        className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
+                          isHighlighted
+                            ? "border-indigo-500/70 bg-indigo-950/25 ring-1 ring-indigo-500/40"
+                            : "border-slate-800 bg-slate-900/65"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                          <span>
+                            <span className="font-semibold text-slate-200">{comment.author}</span>{" "}
+                            <a
+                              href={`#comment-${comment.id}`}
+                              className="ml-1 text-slate-500 hover:text-indigo-300 hover:underline"
+                            >
+                              {formatDate(comment.created_at)}
+                            </a>
+                          </span>
+                          <a
+                            href={comment.html_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-slate-500 hover:text-indigo-300"
+                            aria-label="Open comment on GitHub"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        </div>
+                        <div className="p-4">
+                          <MarkdownView content={comment.body} />
+                        </div>
+                      </article>
+                    </div>
                   );
                 })
               ) : (
@@ -579,6 +798,18 @@ export function ActionItemsPage({
                     {t.open_count !== null && (
                       <span className="rounded-full bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                         {t.open_count}
+                      </span>
+                    )}
+                    {(t.unread_count ?? 0) > 0 && (
+                      <span
+                        title={`${t.unread_count} unread`}
+                        className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-sky-400"
+                          aria-hidden="true"
+                        />
+                        {t.unread_count}
                       </span>
                     )}
                   </button>
@@ -796,9 +1027,54 @@ export function ActionItemsPage({
                 {st}
               </button>
             ))}
+
+            <button
+              type="button"
+              aria-pressed={unreadOnly}
+              onClick={() => setUnreadOnly((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                unreadOnly
+                  ? "border-sky-500/50 bg-sky-500/20 text-sky-100"
+                  : "border-transparent text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  unreadOnly || unreadInListCount > 0 ? "bg-sky-400" : "bg-slate-600"
+                }`}
+                aria-hidden="true"
+              />
+              {unreadInListCount > 0 ? `Unread (${unreadInListCount})` : "Unread"}
+            </button>
           </div>
 
           <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+            {unreadInListCount > 0 && (
+              <button
+                type="button"
+                disabled={markAllBusy}
+                onClick={handleMarkAllRead}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-sky-200 disabled:opacity-50"
+              >
+                <CheckCheck className="h-3.5 w-3.5 text-sky-400" />
+                Mark all read
+              </button>
+            )}
+
+            <select
+              aria-label="Sort issues"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as IssueSortKey)}
+              className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-500"
+            >
+              <option value="updated_desc">Recently updated</option>
+              <option value="updated_asc">Least recently updated</option>
+              <option value="created_desc">Newest</option>
+              <option value="created_asc">Oldest</option>
+              <option value="comments_desc">Most commented</option>
+              <option value="unread_first">Unread first</option>
+            </select>
+
             <select
               aria-label="Filter by assignee"
               value={assigneeFilter}
@@ -889,9 +1165,11 @@ export function ActionItemsPage({
                 ? "Waiting for GitHub connection"
                 : assigneeFilter !== "all"
                   ? `No ${stateFilter} action items match the selected assignee filter`
-                  : selectedLabels.length > 0
-                    ? `No ${stateFilter} action items match all selected labels`
-                    : `No ${stateFilter} action items`}
+                  : unreadOnly
+                    ? `No unread ${stateFilter} action items`
+                    : selectedLabels.length > 0
+                      ? `No ${stateFilter} action items match all selected labels`
+                      : `No ${stateFilter} action items`}
             </p>
             {!error && assigneeFilter !== "all" && (
               <button
@@ -903,7 +1181,17 @@ export function ActionItemsPage({
                 Clear assignee filter
               </button>
             )}
-            {!error && assigneeFilter === "all" && selectedLabels.length > 0 && (
+            {!error && assigneeFilter === "all" && unreadOnly && (
+              <button
+                type="button"
+                onClick={() => setUnreadOnly(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+                Clear unread filter
+              </button>
+            )}
+            {!error && assigneeFilter === "all" && !unreadOnly && selectedLabels.length > 0 && (
               <button
                 type="button"
                 onClick={() => onLabelsFilterChange([])}
@@ -918,28 +1206,47 @@ export function ActionItemsPage({
           <ul className="divide-y divide-slate-800/80">
             {displayedItems.map((item) => {
               const isClosed = item.state === "closed";
+              const isUnread = Boolean(item.unread);
+              const isReadBusy = readBusyNumbers.has(item.number);
               const assignees = item.assignees ?? [];
               const visibleAssignees = assignees.slice(0, 2);
               const extraAssignees = assignees.length - visibleAssignees.length;
               return (
                 <li
                   key={item.number}
-                  className="group flex items-start justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-800/40"
+                  className={`group flex items-start justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-800/40 ${
+                    isUnread ? "bg-sky-500/[0.04]" : ""
+                  }`}
                 >
                   <button
                     type="button"
                     onClick={() => onSelectIssue(item.number)}
                     className="flex min-w-0 flex-1 items-start gap-3 text-left"
                   >
-                    {isClosed ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-purple-400" />
-                    ) : (
-                      <CircleDot className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                    )}
+                    <span className="mt-0.5 flex shrink-0 items-center gap-1.5">
+                      {isUnread && (
+                        <span
+                          aria-label="Unread issue"
+                          title="Unread"
+                          className="h-2 w-2 rounded-full bg-sky-400"
+                        />
+                      )}
+                      {isClosed ? (
+                        <CheckCircle2 className="h-4 w-4 text-purple-400" />
+                      ) : (
+                        <CircleDot className="h-4 w-4 text-emerald-400" />
+                      )}
+                    </span>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-100 group-hover:text-indigo-300">
+                        <span
+                          className={`text-sm group-hover:text-indigo-300 ${
+                            isUnread
+                              ? "font-semibold text-slate-50"
+                              : "font-medium text-slate-300"
+                          }`}
+                        >
                           {item.title}
                         </span>
                         {item.labels.map((lbl) => (
@@ -1005,6 +1312,26 @@ export function ActionItemsPage({
                         {item.comments}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      disabled={isReadBusy}
+                      onClick={() =>
+                        handleToggleIssueRead(item.number, !isUnread, item.updated_at)
+                      }
+                      aria-label={
+                        isUnread
+                          ? `Mark issue #${item.number} as read`
+                          : `Mark issue #${item.number} as unread`
+                      }
+                      title={isUnread ? "Mark as read" : "Mark as unread"}
+                      className="rounded-lg p-1 text-slate-500 transition hover:bg-slate-800 hover:text-sky-300 disabled:opacity-40"
+                    >
+                      {isUnread ? (
+                        <MailOpen className="h-3.5 w-3.5 text-sky-400" />
+                      ) : (
+                        <Mail className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                     <a
                       href={item.html_url}
                       target="_blank"

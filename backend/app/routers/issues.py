@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 
 from app.models import (
     ActionItem,
@@ -14,6 +14,10 @@ from app.models import (
     AvailableGitHubRepo,
     CreateActionItemRequest,
     IssueLabel,
+    IssueReadStateRequest,
+    IssueReadStateResponse,
+    MarkAllReadRequest,
+    MarkAllReadResponse,
     TrackedIssueRepo,
     TrackedIssueRepoStatus,
     TrackedRepoListResponse,
@@ -63,6 +67,7 @@ async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssu
 
     is_private: bool | None = None
     open_count: int | None = None
+    unread_count: int | None = None
     error: str | None = None
     try:
         info, open_items = await asyncio.gather(
@@ -71,6 +76,8 @@ async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssu
         )
         is_private = bool(info.get("private")) if "private" in info else None
         open_count = len(open_items)
+        annotated = request.app.state.metadata_store.annotate_issues(entry.full_name, open_items)
+        unread_count = sum(1 for item in annotated if item.unread)
     except GitHubClientError as exc:
         error = str(exc)
 
@@ -79,6 +86,7 @@ async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssu
         repo_url=repo_url,
         is_private=is_private,
         open_count=open_count,
+        unread_count=unread_count,
         error=error,
     )
 
@@ -92,6 +100,8 @@ async def list_issues(
     q: str | None = Query(default=None),
     assignee: str | None = Query(default=None),
     repo: str | None = Query(default=None),
+    sort: Literal["updated", "created", "comments"] = Query(default="updated"),
+    direction: Literal["desc", "asc"] = Query(default="desc"),
 ) -> ActionItemListResponse:
     settings = request.app.state.settings
     github_client = request.app.state.github_client
@@ -105,6 +115,7 @@ async def list_issues(
             repo=target_repo,
             repo_slug=repo_slug,
             repo_url=repo_url,
+            unread_count=0,
             error="GitHub Issues integration is not configured. "
             "Set GITHUB_TOKEN and GITHUB_ISSUES_REPOS (or GITHUB_ISSUES_REPO).",
         )
@@ -122,6 +133,8 @@ async def list_issues(
             query=q,
             assignee=assignee,
             repo=target_repo,
+            sort=sort,
+            direction=direction,
         )
     except GitHubClientError as exc:
         return ActionItemListResponse(
@@ -130,15 +143,19 @@ async def list_issues(
             repo=target_repo,
             repo_slug=repo_slug,
             repo_url=repo_url,
+            unread_count=0,
             error=str(exc),
         )
 
+    items = request.app.state.metadata_store.annotate_issues(target_repo, items)
+    unread_count = sum(1 for item in items if item.unread)
     return ActionItemListResponse(
         items=items,
         configured=True,
         repo=target_repo,
         repo_slug=repo_slug,
         repo_url=repo_url,
+        unread_count=unread_count,
         error=None,
     )
 
@@ -255,6 +272,24 @@ async def remove_tracked_repo(slug: str, request: Request) -> dict[str, object]:
     return {"slug": slug, "deleted": True}
 
 
+@router.post("/mark-all-read", response_model=MarkAllReadResponse)
+async def mark_all_issues_read(
+    request: Request,
+    payload: MarkAllReadRequest | None = Body(default=None),
+    repo: str | None = Query(default=None),
+) -> MarkAllReadResponse:
+    target_repo, _ = _resolve_target_repo(request, repo)
+    if not target_repo:
+        raise HTTPException(
+            status_code=503, detail="GitHub Issues integration is not configured"
+        )
+    up_to = payload.up_to if payload is not None else None
+    read_all_before = request.app.state.metadata_store.mark_repo_all_read(
+        target_repo, up_to=up_to
+    )
+    return MarkAllReadResponse(repo=target_repo, read_all_before=read_all_before)
+
+
 @router.get("/{number}", response_model=ActionItemDetailResponse)
 async def get_issue_detail(
     number: int,
@@ -268,12 +303,48 @@ async def get_issue_detail(
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    if target_repo:
+        item = request.app.state.metadata_store.annotate_issue(target_repo, item)
+
     return ActionItemDetailResponse(
         item=item,
         comments=comments,
         repo=target_repo,
         repo_slug=repo_slug,
         repo_url=github_client.repo_url_for(target_repo),
+    )
+
+
+@router.post("/{number}/read", response_model=IssueReadStateResponse)
+async def set_issue_read_state(
+    number: int,
+    request: Request,
+    payload: IssueReadStateRequest | None = Body(default=None),
+    repo: str | None = Query(default=None),
+) -> IssueReadStateResponse:
+    target_repo, _ = _resolve_target_repo(request, repo)
+    if not target_repo:
+        raise HTTPException(
+            status_code=503, detail="GitHub Issues integration is not configured"
+        )
+    effective = payload if payload is not None else IssueReadStateRequest()
+    store = request.app.state.metadata_store
+    if effective.unread:
+        last_read_at = store.mark_issue_unread(target_repo, number)
+        return IssueReadStateResponse(
+            repo=target_repo,
+            number=number,
+            unread=True,
+            last_read_at=last_read_at,
+        )
+    last_read_at = store.mark_issue_read(
+        target_repo, number, seen_updated_at=effective.seen_updated_at
+    )
+    return IssueReadStateResponse(
+        repo=target_repo,
+        number=number,
+        unread=False,
+        last_read_at=last_read_at,
     )
 
 

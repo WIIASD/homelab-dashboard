@@ -133,6 +133,8 @@ class ActionItem(BaseModel):
     comments: int = 0
     created_at: str
     updated_at: str
+    unread: bool = False
+    last_read_at: str | None = None
 
 
 class IssueComment(BaseModel):
@@ -158,7 +160,29 @@ class ActionItemListResponse(BaseModel):
     repo: str | None = None
     repo_slug: str | None = None
     repo_url: str | None = None
+    unread_count: int = 0
     error: str | None = None
+
+
+class IssueReadStateRequest(BaseModel):
+    unread: bool = False
+    seen_updated_at: str | None = None
+
+
+class IssueReadStateResponse(BaseModel):
+    repo: str
+    number: int
+    unread: bool
+    last_read_at: str | None = None
+
+
+class MarkAllReadRequest(BaseModel):
+    up_to: str | None = None
+
+
+class MarkAllReadResponse(BaseModel):
+    repo: str
+    read_all_before: str
 
 
 class TrackedIssueRepo(BaseModel):
@@ -174,6 +198,7 @@ class TrackedIssueRepoStatus(TrackedIssueRepo):
     repo_url: str
     is_private: bool | None = None
     open_count: int | None = None
+    unread_count: int | None = None
     error: str | None = None
 
 

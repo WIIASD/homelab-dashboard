@@ -8,6 +8,8 @@ import type {
   ContainerResourceStats,
   HealthResponse,
   IssueLabel,
+  IssueReadStateResponse,
+  MarkAllReadResponse,
   OpenRouterOverviewResponse,
   PortainerContainerInspectResponse,
   PortainerContainerListResponse,
@@ -224,6 +226,36 @@ export async function fetchIssueLabels(repo?: string | null): Promise<IssueLabel
   const query = repo ? `?repo=${encodeURIComponent(repo)}` : "";
   const res = await apiFetch(`/api/issues/labels${query}`);
   if (!res.ok) return [];
+  return res.json();
+}
+
+export async function setIssueReadState(
+  number: number,
+  options: { repo?: string | null; unread?: boolean; seen_updated_at?: string | null } = {},
+): Promise<IssueReadStateResponse> {
+  const query = options.repo ? `?repo=${encodeURIComponent(options.repo)}` : "";
+  const res = await apiFetch(`/api/issues/${number}/read${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      unread: Boolean(options.unread),
+      seen_updated_at: options.seen_updated_at ?? null,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function markAllIssuesRead(
+  options: { repo?: string | null; up_to?: string | null } = {},
+): Promise<MarkAllReadResponse> {
+  const query = options.repo ? `?repo=${encodeURIComponent(options.repo)}` : "";
+  const res = await apiFetch(`/api/issues/mark-all-read${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ up_to: options.up_to ?? null }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
 
