@@ -177,6 +177,7 @@ class Settings:
     truenas_cache_ttl_seconds: int = 30
 
     host_proc_meminfo_path: Path | None = None
+    host_disk_path: Path | None = None
     host_proxmox_vmid: int | None = None
 
     watchtower_url: str | None = None
@@ -400,6 +401,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 
     meminfo_raw = _first_value([environ], ("HOST_PROC_MEMINFO_PATH",))
     host_proc_meminfo_path = Path(meminfo_raw) if meminfo_raw else None
+    disk_path_raw = _first_value([environ], ("HOST_DISK_PATH",))
+    host_disk_path = Path(disk_path_raw) if disk_path_raw else None
     host_proxmox_vmid = _parse_optional_int(_first_value([environ], ("HOST_PROXMOX_VMID",)))
 
     watchtower_url = _strip_suffix(
@@ -500,6 +503,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         truenas_proxmox_vmid=truenas_proxmox_vmid,
         truenas_cache_ttl_seconds=truenas_cache_ttl_seconds,
         host_proc_meminfo_path=host_proc_meminfo_path,
+        host_disk_path=host_disk_path,
         host_proxmox_vmid=host_proxmox_vmid,
         watchtower_url=watchtower_url,
         watchtower_token=watchtower_token,

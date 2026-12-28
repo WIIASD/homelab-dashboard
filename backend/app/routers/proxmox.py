@@ -10,7 +10,7 @@ from app.models import (
     ProxmoxOverviewResponse,
     TrueNasSummary,
 )
-from app.services.host_meminfo import read_linux_meminfo
+from app.services.host_meminfo import read_linux_disk_usage, read_linux_meminfo
 from app.services.proxmox_client import ProxmoxClientError
 from app.services.truenas_client import TrueNasClientError
 
@@ -62,6 +62,11 @@ async def get_proxmox_overview(
         if settings.host_proxmox_vmid is not None
         else None
     )
+    host_disk = (
+        read_linux_disk_usage(settings.host_disk_path)
+        if settings.host_proxmox_vmid is not None
+        else None
+    )
     tn_summary = (
         await _safe_truenas_summary(request, refresh=refresh)
         if settings.truenas_proxmox_vmid is not None
@@ -73,6 +78,9 @@ async def get_proxmox_overview(
         updates: dict = {}
         if host_mem is not None and guest.vmid == settings.host_proxmox_vmid:
             updates["memory_breakdown"] = host_mem
+        if host_disk is not None and guest.vmid == settings.host_proxmox_vmid:
+            updates["disk_usage"] = host_disk
+            updates["disk_used"] = host_disk.used
         if tn_summary is not None and guest.vmid == settings.truenas_proxmox_vmid:
             updates["truenas_summary"] = tn_summary
             if tn_summary.memory is not None:
@@ -118,6 +126,12 @@ async def get_proxmox_guest_detail(
         host_mem = read_linux_meminfo(settings.host_proc_meminfo_path)
         if host_mem is not None:
             updates["memory_breakdown"] = host_mem
+        host_disk = read_linux_disk_usage(settings.host_disk_path)
+        if host_disk is not None:
+            updates["disk_usage"] = host_disk
+            updates["guest"] = detail.guest.model_copy(
+                update={"disk_usage": host_disk, "disk_used": host_disk.used}
+            )
 
     if settings.truenas_proxmox_vmid is not None and vmid == settings.truenas_proxmox_vmid:
         tn_summary = await _safe_truenas_summary(request, refresh=False)

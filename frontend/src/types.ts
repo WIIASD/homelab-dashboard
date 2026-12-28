@@ -227,6 +227,16 @@ export interface MemoryBreakdown {
   swap_total: number | null;
 }
 
+export interface DiskUsage {
+  source: "linux_statvfs";
+  mount_point: string;
+  total: number;
+  used: number;
+  available: number;
+  reserved: number;
+  used_percent: number;
+}
+
 export interface TrueNasPool {
   name: string;
   status: string;
@@ -293,6 +303,7 @@ export interface ProxmoxGuest {
   diskwrite: number;
   web_url?: string | null;
   memory_breakdown?: MemoryBreakdown | null;
+  disk_usage?: DiskUsage | null;
   truenas_summary?: TrueNasSummary | null;
 }
 
@@ -396,6 +407,7 @@ export interface ProxmoxGuestDetailResponse {
   web_url: string | null;
   fetched_at: string;
   memory_breakdown?: MemoryBreakdown | null;
+  disk_usage?: DiskUsage | null;
   truenas?: TrueNasSummary | null;
 }
 
