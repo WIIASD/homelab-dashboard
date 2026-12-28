@@ -859,3 +859,112 @@ export interface OpenRouterOverviewResponse {
   fetched_at: string | null;
   error: string | null;
 }
+
+export type PullRequestCheckState = "success" | "failure" | "pending" | "neutral" | "unknown";
+
+export interface PullRequestCheckRun {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string | null;
+  source: "check_run" | "workflow_run";
+}
+
+export interface PullRequestChecksSummary {
+  state: PullRequestCheckState;
+  total: number;
+  passed: number;
+  failed: number;
+  pending: number;
+  items: PullRequestCheckRun[];
+}
+
+export interface PullRequestItem {
+  number: number;
+  title: string;
+  body: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  html_url: string;
+  author: string | null;
+  labels: IssueLabel[];
+  head_ref: string;
+  base_ref: string;
+  head_sha: string;
+  repo: string;
+  repo_slug: string;
+  repo_label: string;
+  repo_url: string;
+  is_private: boolean | null;
+  comments: number;
+  review_comments: number;
+  commits: number | null;
+  additions: number | null;
+  deletions: number | null;
+  changed_files: number | null;
+  mergeable: boolean | null;
+  mergeable_state: string | null;
+  checks: PullRequestChecksSummary | null;
+  created_at: string;
+  updated_at: string;
+  merged_at: string | null;
+  closed_at: string | null;
+}
+
+export interface PullRequestRepoSummary {
+  slug: string;
+  full_name: string;
+  label: string;
+  repo_url: string;
+  open_count: number;
+  pr_count: number;
+  error: string | null;
+}
+
+export interface PullRequestListResponse {
+  items: PullRequestItem[];
+  repos: PullRequestRepoSummary[];
+  open_total: number;
+  configured: boolean;
+  errors: string[];
+  cached: boolean;
+  fetched_at: string | null;
+}
+
+export interface PullRequestFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  previous_filename: string | null;
+  blob_url: string | null;
+}
+
+export interface PullRequestReview {
+  id: number;
+  author: string;
+  state: string;
+  body: string;
+  html_url: string;
+  submitted_at: string;
+}
+
+export interface PullRequestReviewComment {
+  id: number;
+  author: string;
+  body: string;
+  path: string;
+  line: number | null;
+  html_url: string;
+  created_at: string;
+}
+
+export interface PullRequestDetailResponse {
+  item: PullRequestItem;
+  checks: PullRequestChecksSummary;
+  files: PullRequestFile[];
+  comments: IssueComment[];
+  reviews: PullRequestReview[];
+  review_comments: PullRequestReviewComment[];
+}

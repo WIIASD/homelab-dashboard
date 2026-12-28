@@ -25,6 +25,7 @@ from app.routers import (
     portainer,
     proxies,
     proxmox,
+    pull_requests,
     security,
     truenas,
 )
@@ -126,6 +127,7 @@ def create_app(
     app.include_router(health.router, prefix="/api")
     app.include_router(proxies.router, prefix="/api")
     app.include_router(issues.router, prefix="/api")
+    app.include_router(pull_requests.router, prefix="/api")
     app.include_router(proxmox.router, prefix="/api")
     app.include_router(portainer.router, prefix="/api")
     app.include_router(truenas.router, prefix="/api")

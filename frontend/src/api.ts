@@ -22,6 +22,8 @@ import type {
   ProxyListResponse,
   ProxyMetadataUpdate,
   ProxyOptionsResponse,
+  PullRequestDetailResponse,
+  PullRequestListResponse,
   SecurityOverviewResponse,
   StackRedeployResponse,
   TrackedIssueRepoStatus,
@@ -388,6 +390,31 @@ export async function fetchOpenRouterOverview(
 ): Promise<OpenRouterOverviewResponse> {
   const url = refresh ? "/api/openrouter/overview?refresh=true" : "/api/openrouter/overview";
   const res = await apiFetch(url);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchPullRequests(options: {
+  state?: "open" | "closed" | "all";
+  repo?: string | null;
+  q?: string;
+  refresh?: boolean;
+} = {}): Promise<PullRequestListResponse> {
+  const params = new URLSearchParams();
+  params.set("state", options.state ?? "open");
+  if (options.repo) params.set("repo", options.repo);
+  if (options.q) params.set("q", options.q);
+  if (options.refresh) params.set("refresh", "true");
+  const res = await apiFetch(`/api/prs?${params.toString()}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchPullRequestDetail(
+  repoSlug: string,
+  number: number,
+): Promise<PullRequestDetailResponse> {
+  const res = await apiFetch(`/api/prs/${encodeURIComponent(repoSlug)}/${number}`);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Cpu,
   ExternalLink,
+  GitPullRequest,
   Globe,
   LogOut,
   RefreshCw,
@@ -23,6 +24,7 @@ import {
   fetchPortainerStacks,
   fetchProxmoxOverview,
   fetchProxies,
+  fetchPullRequests,
   fetchSecurityOverview,
   fetchTrackedIssueRepos,
   fetchWatchtowerStatus,
@@ -36,6 +38,7 @@ import { OpenRouterPage, formatUsd } from "./components/OpenRouterPage";
 import { PortainerContainersPage } from "./components/PortainerContainersPage";
 import { ProxmoxSelection, ProxmoxStatusPage } from "./components/ProxmoxStatusPage";
 import { ProxyDirectory } from "./components/ProxyDirectory";
+import { PullRequestsPage } from "./components/PullRequestsPage";
 import { SearchBar } from "./components/SearchBar";
 import { SecurityPage } from "./components/SecurityPage";
 import { normalizeLegacyHash, parseRoute, type RouteState } from "./routes";
@@ -53,6 +56,7 @@ import type {
   ProxmoxNode,
   ProxyHost,
   ProxyMetadataUpdate,
+  PullRequestListResponse,
   SecurityOverviewResponse,
   StackSummaryCounts,
   TrackedIssueRepoStatus,
@@ -161,6 +165,13 @@ export function App() {
     useState<OpenRouterOverviewResponse | null>(null);
   const [openRouterLoading, setOpenRouterLoading] = useState(true);
   const [openRouterError, setOpenRouterError] = useState<string | null>(null);
+
+  const [prsData, setPrsData] = useState<PullRequestListResponse | null>(null);
+  const [prsLoading, setPrsLoading] = useState(true);
+  const [prsError, setPrsError] = useState<string | null>(null);
+  const [prState, setPrState] = useState<"open" | "closed" | "all">("open");
+  const [prQuery, setPrQuery] = useState("");
+  const [openPrCount, setOpenPrCount] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
@@ -368,6 +379,28 @@ export function App() {
     }
   }, []);
 
+  const loadPullRequests = useCallback(
+    async (refresh = false) => {
+      try {
+        const data = await fetchPullRequests({
+          state: prState,
+          repo: route.prRepoSlug,
+          refresh,
+        });
+        setPrsData(data);
+        setPrsError(null);
+        if (prState === "open" && !route.prRepoSlug) {
+          setOpenPrCount(data.open_total);
+        }
+      } catch (err) {
+        setPrsError(err instanceof Error ? err.message : "Failed to load pull requests");
+      } finally {
+        setPrsLoading(false);
+      }
+    },
+    [prState, route.prRepoSlug],
+  );
+
   const isReady = !authLoading && Boolean(authStatus && (!authStatus.auth_enabled || authStatus.authenticated));
 
   useEffect(() => {
@@ -434,6 +467,11 @@ export function App() {
   }, [isReady, loadIssues, activeRepoParam]);
 
   useEffect(() => {
+    if (!isReady) return;
+    loadPullRequests(false);
+  }, [isReady, loadPullRequests]);
+
+  useEffect(() => {
     if (!isReady || route.tab !== "server" || route.proxmoxSelection !== null || !pveAutoRefresh) {
       return;
     }
@@ -469,6 +507,7 @@ export function App() {
       loadWatchtower(),
       loadSecurity(true),
       loadOpenRouter(true),
+      loadPullRequests(true),
       fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
     ]);
     setRefreshing(false);
@@ -494,6 +533,18 @@ export function App() {
     const isNonDefault = Boolean(activeRepo && !activeRepo.is_default);
     const base = isNonDefault ? `/actions/${encodeURIComponent(activeRepo!.slug)}` : "/actions";
     navigate(number === null ? base : `${base}/${number}`);
+  };
+
+  const handleSelectPrRepo = (slug: string | null) => {
+    navigate(slug ? `/prs/${encodeURIComponent(slug)}` : "/prs");
+  };
+
+  const handleSelectPr = (repoSlug: string | null, number: number | null) => {
+    if (repoSlug && number !== null) {
+      navigate(`/prs/${encodeURIComponent(repoSlug)}/${number}`);
+      return;
+    }
+    navigate(route.prRepoSlug ? `/prs/${encodeURIComponent(route.prRepoSlug)}` : "/prs");
   };
 
   const handleSelectProxmox = (selection: ProxmoxSelection) => {
@@ -667,6 +718,24 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => navigate("/prs")}
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
+              route.tab === "prs"
+                ? "border-indigo-500 text-indigo-200"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <GitPullRequest className="h-3.5 w-3.5" />
+            Pull Requests
+            {openPrCount > 0 && (
+              <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                {openPrCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigate("/containers")}
             className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
               route.tab === "containers"
@@ -814,7 +883,7 @@ export function App() {
             refreshing={refreshing}
             onSelectRepo={handleSelectRepo}
             onReposChanged={async (nextSlug) => {
-              await loadTrackedRepos();
+              await Promise.all([loadTrackedRepos(), loadPullRequests(true)]);
               if (nextSlug !== undefined) {
                 navigate(nextSlug ? `/actions/${encodeURIComponent(nextSlug)}` : "/actions");
               }
@@ -925,6 +994,31 @@ export function App() {
             onRefresh={async () => {
               setRefreshing(true);
               await loadOpenRouter(true);
+              setRefreshing(false);
+            }}
+          />
+        )}
+
+        {route.tab === "prs" && (
+          <PullRequestsPage
+            data={prsData}
+            loading={prsLoading}
+            error={prsError}
+            stateFilter={prState}
+            prQuery={prQuery}
+            selectedRepoSlug={route.prRepoSlug}
+            selectedPrRepoSlug={route.prRepoSlug}
+            selectedPrNumber={route.prNumber}
+            highlightedCommentId={route.commentId}
+            trackedRepos={trackedRepos}
+            refreshing={refreshing}
+            onStateFilterChange={setPrState}
+            onPrQueryChange={setPrQuery}
+            onSelectRepo={handleSelectPrRepo}
+            onSelectPr={handleSelectPr}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await loadPullRequests(true);
               setRefreshing(false);
             }}
           />

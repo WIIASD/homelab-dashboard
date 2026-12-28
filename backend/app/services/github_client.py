@@ -1,12 +1,25 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
 import httpx
 
 from app.config import Settings
-from app.models import ActionItem, IssueComment, IssueLabel
+from app.models import (
+    ActionItem,
+    IssueComment,
+    IssueLabel,
+    PullRequestCheckRun,
+    PullRequestChecksSummary,
+    PullRequestCheckState,
+    PullRequestDetailResponse,
+    PullRequestFile,
+    PullRequestItem,
+    PullRequestReview,
+    PullRequestReviewComment,
+)
 
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -85,6 +98,177 @@ def _normalize_comment(raw: dict[str, Any]) -> IssueComment:
         html_url=str(raw.get("html_url") or ""),
         created_at=str(raw.get("created_at") or ""),
         updated_at=str(raw.get("updated_at") or ""),
+    )
+
+
+_FAILED_CONCLUSIONS = frozenset(
+    {"failure", "timed_out", "action_required", "startup_failure", "stale", "cancelled"}
+)
+_PASSED_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+
+
+def summarize_checks(
+    check_runs_raw: list[dict[str, Any]] | None,
+    workflow_runs_raw: list[dict[str, Any]] | None,
+) -> PullRequestChecksSummary:
+    """Summarize GitHub check-runs and Actions workflow runs into a unified status."""
+    items: list[PullRequestCheckRun] = []
+    seen_names: set[str] = set()
+
+    if check_runs_raw:
+        for run in check_runs_raw:
+            if not isinstance(run, dict):
+                continue
+            name = str(run.get("name") or "check")
+            status = str(run.get("status") or "queued").lower()
+            raw_conc = run.get("conclusion")
+            conclusion = str(raw_conc).lower() if raw_conc else None
+            items.append(
+                PullRequestCheckRun(
+                    name=name,
+                    status=status,
+                    conclusion=conclusion,
+                    html_url=str(run.get("html_url") or "") or None,
+                    source="check_run",
+                )
+            )
+            seen_names.add(name.lower())
+
+        for wfr in workflow_runs_raw or []:
+            if not isinstance(wfr, dict):
+                continue
+            raw_conc = wfr.get("conclusion")
+            conclusion = str(raw_conc).lower() if raw_conc else None
+            name = str(wfr.get("name") or "workflow")
+            if conclusion == "action_required" and name.lower() not in seen_names:
+                items.append(
+                    PullRequestCheckRun(
+                        name=name,
+                        status=str(wfr.get("status") or "completed").lower(),
+                        conclusion=conclusion,
+                        html_url=str(wfr.get("html_url") or "") or None,
+                        source="workflow_run",
+                    )
+                )
+                seen_names.add(name.lower())
+    else:
+        for wfr in workflow_runs_raw or []:
+            if not isinstance(wfr, dict):
+                continue
+            name = str(wfr.get("name") or "workflow")
+            status = str(wfr.get("status") or "queued").lower()
+            raw_conc = wfr.get("conclusion")
+            conclusion = str(raw_conc).lower() if raw_conc else None
+            items.append(
+                PullRequestCheckRun(
+                    name=name,
+                    status=status,
+                    conclusion=conclusion,
+                    html_url=str(wfr.get("html_url") or "") or None,
+                    source="workflow_run",
+                )
+            )
+
+    passed = 0
+    failed = 0
+    pending = 0
+    for item in items:
+        if item.status != "completed" or not item.conclusion:
+            pending += 1
+        elif item.conclusion in _FAILED_CONCLUSIONS:
+            failed += 1
+        elif item.conclusion in _PASSED_CONCLUSIONS:
+            passed += 1
+        else:
+            pending += 1
+
+    total = len(items)
+    state: PullRequestCheckState
+    if total == 0:
+        state = "unknown"
+    elif failed > 0:
+        state = "failure"
+    elif pending > 0:
+        state = "pending"
+    elif passed > 0:
+        state = "success"
+    else:
+        state = "neutral"
+
+    return PullRequestChecksSummary(
+        state=state,
+        total=total,
+        passed=passed,
+        failed=failed,
+        pending=pending,
+        items=items,
+    )
+
+
+def _normalize_pull_request(
+    raw: dict[str, Any],
+    *,
+    repo: str,
+    repo_slug: str,
+    repo_label: str,
+    repo_url: str,
+) -> PullRequestItem:
+    labels = [
+        _normalize_label(lbl)
+        for lbl in (raw.get("labels") or [])
+        if isinstance(lbl, dict) and lbl.get("name")
+    ]
+    merged_at = raw.get("merged_at") or None
+    if merged_at:
+        state = "merged"
+    elif raw.get("state") == "closed":
+        state = "closed"
+    else:
+        state = "open"
+
+    user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+    author = str(user["login"]) if user.get("login") else None
+    head = raw.get("head") if isinstance(raw.get("head"), dict) else {}
+    base = raw.get("base") if isinstance(raw.get("base"), dict) else {}
+    head_repo = head.get("repo") if isinstance(head.get("repo"), dict) else {}
+    base_repo = base.get("repo") if isinstance(base.get("repo"), dict) else {}
+    is_private = (
+        bool(base_repo["private"])
+        if "private" in base_repo
+        else (bool(head_repo["private"]) if "private" in head_repo else None)
+    )
+
+    return PullRequestItem(
+        number=int(raw["number"]),
+        title=str(raw.get("title") or ""),
+        body=str(raw.get("body") or ""),
+        state=state,  # type: ignore[arg-type]
+        draft=bool(raw.get("draft")),
+        html_url=str(raw.get("html_url") or ""),
+        author=author,
+        labels=labels,
+        head_ref=str(head.get("ref") or ""),
+        base_ref=str(base.get("ref") or ""),
+        head_sha=str(head.get("sha") or ""),
+        repo=repo,
+        repo_slug=repo_slug,
+        repo_label=repo_label,
+        repo_url=repo_url,
+        is_private=is_private,
+        comments=int(raw.get("comments") or 0),
+        review_comments=int(raw.get("review_comments") or 0),
+        commits=int(raw["commits"]) if raw.get("commits") is not None else None,
+        additions=int(raw["additions"]) if raw.get("additions") is not None else None,
+        deletions=int(raw["deletions"]) if raw.get("deletions") is not None else None,
+        changed_files=int(raw["changed_files"]) if raw.get("changed_files") is not None else None,
+        mergeable=raw.get("mergeable") if isinstance(raw.get("mergeable"), bool) else None,
+        mergeable_state=(
+            str(raw["mergeable_state"]) if raw.get("mergeable_state") is not None else None
+        ),
+        created_at=str(raw.get("created_at") or ""),
+        updated_at=str(raw.get("updated_at") or ""),
+        merged_at=str(merged_at) if merged_at else None,
+        closed_at=str(raw["closed_at"]) if raw.get("closed_at") else None,
     )
 
 
@@ -352,3 +536,222 @@ class GitHubIssuesClient:
         if not isinstance(raw, list):
             raise GitHubClientError("Unexpected response format from GitHub API", status_code=502)
         return [item for item in raw if isinstance(item, dict) and item.get("full_name")]
+
+    async def list_pull_requests(
+        self,
+        *,
+        state: str = "open",
+        repo: str | None = None,
+        repo_slug: str = "",
+        repo_label: str = "",
+        per_page: int = 30,
+    ) -> list[PullRequestItem]:
+        token, target_repo = self._ensure_configured(repo)
+        params: dict[str, Any] = {
+            "state": state if state in ("open", "closed", "all") else "open",
+            "per_page": max(1, min(int(per_page), 100)),
+            "sort": "updated",
+            "direction": "desc",
+        }
+        async with self._build_client() as client:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{target_repo}/pulls",
+                    params=params,
+                    headers=self._headers(token),
+                )
+            except httpx.HTTPError as exc:
+                raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
+
+        self._handle_error_status(resp, target_repo)
+        raw_items = resp.json()
+        if not isinstance(raw_items, list):
+            raise GitHubClientError("Unexpected response format from GitHub API", status_code=502)
+
+        resolved_url = self.repo_url_for(target_repo) or f"https://github.com/{target_repo}"
+        resolved_label = repo_label or target_repo.rsplit("/", 1)[-1]
+        return [
+            _normalize_pull_request(
+                item,
+                repo=target_repo,
+                repo_slug=repo_slug or resolved_label.lower(),
+                repo_label=resolved_label,
+                repo_url=resolved_url,
+            )
+            for item in raw_items
+            if isinstance(item, dict) and item.get("number") is not None
+        ]
+
+    async def get_commit_checks(self, repo: str, sha: str) -> PullRequestChecksSummary:
+        if not sha:
+            return PullRequestChecksSummary(state="unknown")
+        try:
+            token, target_repo = self._ensure_configured(repo)
+        except GitHubClientError:
+            return PullRequestChecksSummary(state="unknown")
+
+        async def _fetch_check_runs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{target_repo}/commits/{sha}/check-runs",
+                    params={"per_page": 50},
+                    headers=self._headers(token),
+                )
+                if resp.status_code != 200:
+                    return []
+                payload = resp.json()
+                runs = payload.get("check_runs") if isinstance(payload, dict) else []
+                return [r for r in (runs or []) if isinstance(r, dict)]
+            except (httpx.HTTPError, ValueError):
+                return []
+
+        async def _fetch_workflow_runs(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{target_repo}/actions/runs",
+                    params={"head_sha": sha, "per_page": 20},
+                    headers=self._headers(token),
+                )
+                if resp.status_code != 200:
+                    return []
+                payload = resp.json()
+                runs = payload.get("workflow_runs") if isinstance(payload, dict) else []
+                return [r for r in (runs or []) if isinstance(r, dict)]
+            except (httpx.HTTPError, ValueError):
+                return []
+
+        async with self._build_client() as client:
+            check_runs, workflow_runs = await asyncio.gather(
+                _fetch_check_runs(client),
+                _fetch_workflow_runs(client),
+            )
+        return summarize_checks(check_runs, workflow_runs)
+
+    async def get_pull_request_detail(
+        self,
+        number: int,
+        *,
+        repo: str,
+        repo_slug: str,
+        repo_label: str,
+    ) -> PullRequestDetailResponse:
+        token, target_repo = self._ensure_configured(repo)
+        async with self._build_client() as client:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/repos/{target_repo}/pulls/{number}",
+                    headers=self._headers(token),
+                )
+            except httpx.HTTPError as exc:
+                raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
+
+            self._handle_error_status(
+                resp,
+                target_repo,
+                not_found_msg=f"Pull request #{number} not found in '{target_repo}'",
+            )
+            raw_pr = resp.json()
+            if not isinstance(raw_pr, dict) or raw_pr.get("number") is None:
+                raise GitHubClientError(
+                    f"Pull request #{number} not found in '{target_repo}'", status_code=404
+                )
+
+            resolved_url = self.repo_url_for(target_repo) or f"https://github.com/{target_repo}"
+            pr_item = _normalize_pull_request(
+                raw_pr,
+                repo=target_repo,
+                repo_slug=repo_slug,
+                repo_label=repo_label,
+                repo_url=resolved_url,
+            )
+
+            async def _fetch_list(path: str) -> list[dict[str, Any]]:
+                try:
+                    sub = await client.get(
+                        f"{self.settings.github_api_url}{path}",
+                        params={"per_page": 100},
+                        headers=self._headers(token),
+                    )
+                    if sub.status_code != 200:
+                        return []
+                    data = sub.json()
+                    if not isinstance(data, list):
+                        return []
+                    return [d for d in data if isinstance(d, dict)]
+                except (httpx.HTTPError, ValueError):
+                    return []
+
+            checks, raw_files, raw_comments, raw_reviews, raw_review_comments = (
+                await asyncio.gather(
+                    self.get_commit_checks(target_repo, pr_item.head_sha),
+                    _fetch_list(f"/repos/{target_repo}/pulls/{number}/files"),
+                    _fetch_list(f"/repos/{target_repo}/issues/{number}/comments"),
+                    _fetch_list(f"/repos/{target_repo}/pulls/{number}/reviews"),
+                    _fetch_list(f"/repos/{target_repo}/pulls/{number}/comments"),
+                )
+            )
+
+        pr_item = pr_item.model_copy(update={"checks": checks})
+
+        files = [
+            PullRequestFile(
+                filename=str(f.get("filename") or ""),
+                status=str(f.get("status") or "modified"),
+                additions=int(f.get("additions") or 0),
+                deletions=int(f.get("deletions") or 0),
+                changes=int(f.get("changes") or 0),
+                previous_filename=str(f["previous_filename"])
+                if f.get("previous_filename")
+                else None,
+                blob_url=str(f["blob_url"]) if f.get("blob_url") else None,
+            )
+            for f in raw_files
+            if f.get("filename")
+        ]
+
+        comments = [_normalize_comment(c) for c in raw_comments if c.get("id") is not None]
+
+        reviews: list[PullRequestReview] = []
+        for rv in raw_reviews:
+            rv_state = str(rv.get("state") or "COMMENTED").upper()
+            rv_body = str(rv.get("body") or "")
+            if rv_state == "COMMENTED" and not rv_body.strip():
+                continue
+            rv_user = rv.get("user") if isinstance(rv.get("user"), dict) else {}
+            reviews.append(
+                PullRequestReview(
+                    id=int(rv.get("id") or 0),
+                    author=str(rv_user.get("login") or "unknown"),
+                    state=rv_state,
+                    body=rv_body,
+                    html_url=str(rv.get("html_url") or ""),
+                    submitted_at=str(rv.get("submitted_at") or ""),
+                )
+            )
+
+        review_comments: list[PullRequestReviewComment] = []
+        for rc in raw_review_comments:
+            if rc.get("id") is None:
+                continue
+            rc_user = rc.get("user") if isinstance(rc.get("user"), dict) else {}
+            line_raw = rc.get("line") or rc.get("original_line")
+            review_comments.append(
+                PullRequestReviewComment(
+                    id=int(rc["id"]),
+                    author=str(rc_user.get("login") or "unknown"),
+                    body=str(rc.get("body") or ""),
+                    path=str(rc.get("path") or ""),
+                    line=int(line_raw) if isinstance(line_raw, int) else None,
+                    html_url=str(rc.get("html_url") or ""),
+                    created_at=str(rc.get("created_at") or ""),
+                )
+            )
+
+        return PullRequestDetailResponse(
+            item=pr_item,
+            checks=checks,
+            files=files,
+            comments=comments,
+            reviews=reviews,
+            review_comments=review_comments,
+        )

@@ -1,0 +1,1037 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  FileCode2,
+  GitBranch,
+  GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  Lock,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+import { fetchPullRequestDetail } from "../api";
+import type {
+  PullRequestChecksSummary,
+  PullRequestDetailResponse,
+  PullRequestItem,
+  PullRequestListResponse,
+  TrackedIssueRepoStatus,
+} from "../types";
+import { MarkdownView } from "./MarkdownView";
+
+interface PullRequestsPageProps {
+  data: PullRequestListResponse | null;
+  loading: boolean;
+  error: string | null;
+  stateFilter: "open" | "closed" | "all";
+  prQuery: string;
+  selectedRepoSlug: string | null;
+  selectedPrRepoSlug: string | null;
+  selectedPrNumber: number | null;
+  highlightedCommentId?: number | null;
+  trackedRepos?: TrackedIssueRepoStatus[];
+  refreshing: boolean;
+  onStateFilterChange: (state: "open" | "closed" | "all") => void;
+  onPrQueryChange: (q: string) => void;
+  onSelectRepo: (slug: string | null) => void;
+  onSelectPr: (repoSlug: string | null, number: number | null) => void;
+  onRefresh: () => void;
+}
+
+type DraftFilter = "all" | "ready" | "draft";
+type DetailTab = "conversation" | "files";
+
+function relativeTime(iso: string): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const diffSec = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.round(diffHr / 24);
+  return `${diffDays}d ago`;
+}
+
+function formatDate(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString();
+}
+
+function PrStatusIcon({ pr, className = "h-4 w-4 shrink-0" }: { pr: PullRequestItem; className?: string }) {
+  if (pr.state === "merged") {
+    return <GitMerge className={`${className} text-purple-400`} aria-label="Merged pull request" />;
+  }
+  if (pr.state === "closed") {
+    return (
+      <GitPullRequestClosed
+        className={`${className} text-rose-400`}
+        aria-label="Closed pull request"
+      />
+    );
+  }
+  if (pr.draft) {
+    return (
+      <GitPullRequestDraft
+        className={`${className} text-slate-400`}
+        aria-label="Draft pull request"
+      />
+    );
+  }
+  return (
+    <GitPullRequest className={`${className} text-emerald-400`} aria-label="Open pull request" />
+  );
+}
+
+function checksBadge(checks: PullRequestChecksSummary | null | undefined) {
+  if (!checks || checks.total === 0 || checks.state === "unknown") {
+    return null;
+  }
+  const hasActionRequired = checks.items.some((item) => item.conclusion === "action_required");
+  if (checks.state === "success") {
+    return {
+      label: `Checks ${checks.passed}/${checks.total}`,
+      className: "border-emerald-500/35 bg-emerald-500/10 text-emerald-300",
+      icon: <CheckCircle2 className="h-3 w-3 shrink-0" />,
+    };
+  }
+  if (checks.state === "failure") {
+    return {
+      label: hasActionRequired ? "Action required" : `${checks.failed} failing`,
+      className: hasActionRequired
+        ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+        : "border-rose-500/40 bg-rose-500/15 text-rose-200",
+      icon: hasActionRequired ? (
+        <AlertTriangle className="h-3 w-3 shrink-0" />
+      ) : (
+        <XCircle className="h-3 w-3 shrink-0" />
+      ),
+    };
+  }
+  if (checks.state === "pending") {
+    return {
+      label: "Pending",
+      className: "border-amber-500/35 bg-amber-500/10 text-amber-200",
+      icon: <Clock className="h-3 w-3 shrink-0" />,
+    };
+  }
+  return {
+    label: `${checks.total} check(s)`,
+    className: "border-slate-700 bg-slate-800/80 text-slate-300",
+    icon: <ShieldCheck className="h-3 w-3 shrink-0" />,
+  };
+}
+
+function checkRunIcon(status: string, conclusion: string | null) {
+  if (status !== "completed" || !conclusion) {
+    return <Clock className="h-3.5 w-3.5 shrink-0 text-amber-300" />;
+  }
+  if (conclusion === "action_required") {
+    return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />;
+  }
+  if (["failure", "timed_out", "startup_failure", "stale", "cancelled"].includes(conclusion)) {
+    return <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />;
+  }
+  return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />;
+}
+
+function reviewBadgeStyle(state: string): { label: string; className: string } {
+  const upper = state.toUpperCase();
+  if (upper === "APPROVED") {
+    return {
+      label: "Approved",
+      className: "border-emerald-500/35 bg-emerald-500/15 text-emerald-200",
+    };
+  }
+  if (upper === "CHANGES_REQUESTED") {
+    return {
+      label: "Changes requested",
+      className: "border-rose-500/35 bg-rose-500/15 text-rose-200",
+    };
+  }
+  if (upper === "DISMISSED") {
+    return {
+      label: "Dismissed",
+      className: "border-slate-700 bg-slate-800 text-slate-400",
+    };
+  }
+  return {
+    label: "Commented",
+    className: "border-slate-700 bg-slate-800 text-slate-300",
+  };
+}
+
+function fileStatusBadge(status: string): string {
+  switch (status.toLowerCase()) {
+    case "added":
+      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
+    case "removed":
+      return "border-rose-500/35 bg-rose-500/10 text-rose-300";
+    case "renamed":
+      return "border-sky-500/35 bg-sky-500/10 text-sky-300";
+    default:
+      return "border-amber-500/35 bg-amber-500/10 text-amber-200";
+  }
+}
+
+export function PullRequestsPage({
+  data,
+  loading,
+  error,
+  stateFilter,
+  prQuery,
+  selectedRepoSlug,
+  selectedPrRepoSlug,
+  selectedPrNumber,
+  highlightedCommentId = null,
+  trackedRepos = [],
+  refreshing,
+  onStateFilterChange,
+  onPrQueryChange,
+  onSelectRepo,
+  onSelectPr,
+  onRefresh,
+}: PullRequestsPageProps) {
+  const [draftFilter, setDraftFilter] = useState<DraftFilter>("all");
+  const [detail, setDetail] = useState<PullRequestDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTab>("conversation");
+
+  const isDetailView = Boolean(selectedPrRepoSlug && selectedPrNumber !== null);
+
+  useEffect(() => {
+    if (!selectedPrRepoSlug || selectedPrNumber === null) {
+      setDetail(null);
+      setDetailError(null);
+      setDetailTab("conversation");
+      return;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    setDetailTab("conversation");
+    fetchPullRequestDetail(selectedPrRepoSlug, selectedPrNumber)
+      .then((res) => {
+        if (!cancelled) setDetail(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDetail(null);
+          setDetailError(err instanceof Error ? err.message : "Failed to load pull request details");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPrRepoSlug, selectedPrNumber]);
+
+  useEffect(() => {
+    if (!detail || !highlightedCommentId) return;
+    const el = document.getElementById(`comment-${highlightedCommentId}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [detail, highlightedCommentId]);
+
+  const repoCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!data) return map;
+    for (const r of data.repos) {
+      map.set(r.slug, r.pr_count);
+    }
+    return map;
+  }, [data]);
+
+  const repoPills = useMemo(() => {
+    if (trackedRepos.length > 0) {
+      return trackedRepos.map((r) => ({
+        slug: r.slug,
+        label: r.label,
+        isPrivate: r.is_private,
+        count: repoCounts.get(r.slug),
+      }));
+    }
+    return (data?.repos ?? []).map((r) => ({
+      slug: r.slug,
+      label: r.label,
+      isPrivate: null as boolean | null,
+      count: r.pr_count,
+    }));
+  }, [trackedRepos, data, repoCounts]);
+
+  const filteredItems = useMemo(() => {
+    if (!data) return [];
+    const needle = prQuery.trim().toLowerCase();
+    return data.items.filter((pr) => {
+      if (draftFilter === "draft" && !pr.draft) return false;
+      if (draftFilter === "ready" && pr.draft) return false;
+      if (!needle) return true;
+      const hay = [
+        pr.title,
+        `#${pr.number}`,
+        pr.repo,
+        pr.repo_label,
+        pr.author ?? "",
+        pr.head_ref,
+        pr.base_ref,
+        ...pr.labels.map((l) => l.name),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(needle);
+    });
+  }, [data, draftFilter, prQuery]);
+
+  if (isDetailView) {
+    const pr = detail?.item;
+    const checks = detail?.checks;
+    const checkSummary = checksBadge(checks);
+    const totalConversation =
+      (detail?.comments.length ?? 0) +
+      (detail?.reviews.length ?? 0) +
+      (detail?.review_comments.length ?? 0);
+
+    return (
+      <div className="mx-auto max-w-5xl space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onSelectPr(null, null)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Pull Requests
+          </button>
+
+          <div className="flex items-center gap-2">
+            <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-400">
+              Read-only
+            </span>
+            {pr && (
+              <a
+                href={pr.html_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
+              >
+                Open on GitHub
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+
+        {detailLoading && (
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
+            Loading pull request #{selectedPrNumber}...
+          </div>
+        )}
+
+        {detailError && !detailLoading && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-5 text-sm text-rose-200"
+          >
+            Failed to load pull request: {detailError}
+          </div>
+        )}
+
+        {pr && !detailLoading && (
+          <>
+            <header className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold leading-snug text-slate-100">
+                      {pr.title}
+                    </h2>
+                    <span className="font-mono text-base text-slate-500">#{pr.number}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium capitalize ${
+                        pr.state === "merged"
+                          ? "border-purple-500/40 bg-purple-500/15 text-purple-200"
+                          : pr.state === "closed"
+                            ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                            : pr.draft
+                              ? "border-slate-700 bg-slate-800 text-slate-300"
+                              : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                      }`}
+                    >
+                      <PrStatusIcon pr={pr} className="h-3.5 w-3.5" />
+                      {pr.state === "open" && pr.draft ? "Draft" : pr.state}
+                    </span>
+
+                    <span className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-medium text-slate-300">
+                      {pr.is_private && <Lock className="h-3 w-3 text-slate-500" />}
+                      {pr.repo_label}
+                    </span>
+
+                    {pr.head_ref && pr.base_ref && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-indigo-200">
+                        <GitBranch className="h-3 w-3 text-slate-500" />
+                        {pr.head_ref}
+                        <ArrowRight className="h-3 w-3 text-slate-500" />
+                        {pr.base_ref}
+                      </span>
+                    )}
+
+                    {pr.author && (
+                      <span>
+                        by <span className="font-medium text-slate-200">{pr.author}</span>
+                      </span>
+                    )}
+                    <span>· updated {relativeTime(pr.updated_at)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                {(pr.additions !== null || pr.deletions !== null) && (
+                  <span className="inline-flex items-center gap-1.5 font-mono">
+                    <span className="text-emerald-400">+{pr.additions ?? 0}</span>
+                    <span className="text-rose-400">-{pr.deletions ?? 0}</span>
+                  </span>
+                )}
+                {pr.changed_files !== null && (
+                  <span className="inline-flex items-center gap-1 text-slate-400">
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    {pr.changed_files} file(s)
+                  </span>
+                )}
+                {pr.commits !== null && (
+                  <span className="inline-flex items-center gap-1 text-slate-400">
+                    <GitCommitHorizontal className="h-3.5 w-3.5" />
+                    {pr.commits} commit(s)
+                  </span>
+                )}
+                {pr.state === "open" && pr.mergeable !== null && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                      !pr.mergeable
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                        : pr.mergeable_state === "blocked" || pr.mergeable_state === "unstable"
+                          ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                          : "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                    }`}
+                  >
+                    {!pr.mergeable
+                      ? "Conflicts"
+                      : pr.mergeable_state === "blocked" || pr.mergeable_state === "unstable"
+                        ? "Checks blocking"
+                        : "Mergeable"}
+                  </span>
+                )}
+                {pr.labels.map((lbl) => (
+                  <span
+                    key={lbl.name}
+                    className="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                    style={{
+                      borderColor: `#${lbl.color}66`,
+                      backgroundColor: `#${lbl.color}24`,
+                      color: "#f1f5f9",
+                    }}
+                  >
+                    {lbl.name}
+                  </span>
+                ))}
+              </div>
+            </header>
+
+            {/* CI Checks Panel */}
+            {checks && checks.total > 0 && (
+              <section
+                aria-label="CI checks"
+                className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-slate-400" />
+                    <h3 className="text-sm font-semibold text-slate-100">CI Checks</h3>
+                  </div>
+                  {checkSummary && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${checkSummary.className}`}
+                    >
+                      {checkSummary.icon}
+                      {checkSummary.label}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-3 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
+                  {checks.items.map((chk, idx) => (
+                    <div
+                      key={`${chk.source}-${chk.name}-${idx}`}
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {checkRunIcon(chk.status, chk.conclusion)}
+                        <span className="truncate font-medium text-slate-200">{chk.name}</span>
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                          {chk.conclusion || chk.status}
+                        </span>
+                      </div>
+                      {chk.html_url && (
+                        <a
+                          href={chk.html_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 text-slate-500 hover:text-indigo-300"
+                          aria-label={`Open check ${chk.name} on GitHub`}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Sub-tabs */}
+            <div className="flex gap-1 border-b border-slate-800">
+              <button
+                type="button"
+                onClick={() => setDetailTab("conversation")}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                  detailTab === "conversation"
+                    ? "border-indigo-500 text-indigo-200"
+                    : "border-transparent text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Conversation ({totalConversation})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailTab("files")}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                  detailTab === "files"
+                    ? "border-indigo-500 text-indigo-200"
+                    : "border-transparent text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                Files Changed ({detail?.files.length ?? 0})
+              </button>
+            </div>
+
+            {detailTab === "conversation" && (
+              <div className="space-y-4">
+                {/* PR Body */}
+                <article className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75">
+                  <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5 text-xs text-slate-400">
+                    <span>
+                      <span className="font-semibold text-slate-200">{pr.author ?? "Author"}</span>{" "}
+                      <span className="ml-1 text-slate-500">
+                        opened {formatDate(pr.created_at)}
+                      </span>
+                    </span>
+                    <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
+                      Description
+                    </span>
+                  </div>
+                  <div className="p-5">
+                    <MarkdownView content={pr.body} />
+                  </div>
+                </article>
+
+                {/* Reviews */}
+                {detail && detail.reviews.length > 0 && (
+                  <section className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                      Reviews ({detail.reviews.length})
+                    </h3>
+                    {detail.reviews.map((rv) => {
+                      const badge = reviewBadgeStyle(rv.state);
+                      return (
+                        <article
+                          key={rv.id}
+                          className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-200">{rv.author}</span>
+                              <span
+                                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                              <span className="text-slate-500">{formatDate(rv.submitted_at)}</span>
+                            </div>
+                            {rv.html_url && (
+                              <a
+                                href={rv.html_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-slate-500 hover:text-indigo-300"
+                                aria-label="Open review on GitHub"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                          </div>
+                          {rv.body.trim() && (
+                            <div className="p-4">
+                              <MarkdownView content={rv.body} />
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {/* Issue Comments */}
+                {detail && detail.comments.length > 0 && (
+                  <section className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                      Comments ({detail.comments.length})
+                    </h3>
+                    {detail.comments.map((comment) => {
+                      const isHighlighted = highlightedCommentId === comment.id;
+                      return (
+                        <article
+                          key={comment.id}
+                          id={`comment-${comment.id}`}
+                          className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
+                            isHighlighted
+                              ? "border-indigo-500/70 bg-indigo-950/25 ring-1 ring-indigo-500/40"
+                              : "border-slate-800 bg-slate-900/65"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                            <span>
+                              <span className="font-semibold text-slate-200">
+                                {comment.author}
+                              </span>{" "}
+                              <a
+                                href={`#comment-${comment.id}`}
+                                className="ml-1 text-slate-500 hover:text-indigo-300 hover:underline"
+                              >
+                                {formatDate(comment.created_at)}
+                              </a>
+                            </span>
+                            <a
+                              href={comment.html_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-slate-500 hover:text-indigo-300"
+                              aria-label="Open comment on GitHub"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          </div>
+                          <div className="p-4">
+                            <MarkdownView content={comment.body} />
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {/* Inline Review Comments */}
+                {detail && detail.review_comments.length > 0 && (
+                  <section className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                      Inline Review Comments ({detail.review_comments.length})
+                    </h3>
+                    {detail.review_comments.map((rc) => (
+                      <article
+                        key={rc.id}
+                        className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-200">{rc.author}</span>
+                            <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
+                              {rc.path}
+                              {rc.line ? `:${rc.line}` : ""}
+                            </span>
+                            <span className="text-slate-500">{formatDate(rc.created_at)}</span>
+                          </div>
+                          {rc.html_url && (
+                            <a
+                              href={rc.html_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-slate-500 hover:text-indigo-300"
+                              aria-label="Open inline comment on GitHub"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                        </div>
+                        <div className="p-4">
+                          <MarkdownView content={rc.body} />
+                        </div>
+                      </article>
+                    ))}
+                  </section>
+                )}
+              </div>
+            )}
+
+            {detailTab === "files" && (
+              <section
+                aria-label="Changed files"
+                className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-2.5 text-xs text-slate-400">
+                  <span>{detail?.files.length ?? 0} file(s) changed</span>
+                  <span className="font-mono">
+                    <span className="text-emerald-400">+{pr.additions ?? 0}</span>{" "}
+                    <span className="text-rose-400">-{pr.deletions ?? 0}</span>
+                  </span>
+                </div>
+                {!detail || detail.files.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    No changed file details returned.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-800/80">
+                    {detail.files.map((file) => (
+                      <div
+                        key={file.filename}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-slate-900/50"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span
+                            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium capitalize ${fileStatusBadge(
+                              file.status,
+                            )}`}
+                          >
+                            {file.status}
+                          </span>
+                          <span className="truncate font-mono text-[11px] text-slate-200">
+                            {file.previous_filename
+                              ? `${file.previous_filename} → ${file.filename}`
+                              : file.filename}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3 font-mono text-[11px]">
+                          <span className="text-emerald-400">+{file.additions}</span>
+                          <span className="text-rose-400">-{file.deletions}</span>
+                          {file.blob_url && (
+                            <a
+                              href={file.blob_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-slate-500 hover:text-indigo-300"
+                              aria-label={`View ${file.filename} on GitHub`}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-500/40 bg-indigo-500/15 text-indigo-300">
+            <GitPullRequest className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+                Pull Requests
+              </h2>
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-xs font-medium text-slate-300">
+                {filteredItems.length}
+              </span>
+              <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                Read-only
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              Unified view across all tracked GitHub repositories
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* Repo Pill Bar */}
+      {repoPills.length > 0 && (
+        <div role="tablist" aria-label="Filter pull requests by repository" className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!selectedRepoSlug}
+            onClick={() => onSelectRepo(null)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+              !selectedRepoSlug
+                ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
+                : "border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+            }`}
+          >
+            All Repos
+            {!selectedRepoSlug && data && (
+              <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                {data.items.length}
+              </span>
+            )}
+          </button>
+
+          {repoPills.map((repo) => {
+            const active = selectedRepoSlug === repo.slug;
+            return (
+              <button
+                key={repo.slug}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelectRepo(repo.slug)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
+                    : "border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                }`}
+              >
+                {repo.isPrivate && <Lock className="h-3 w-3 text-slate-500" />}
+                {repo.label}
+                {repo.count !== undefined && (
+                  <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                    {repo.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-0.5">
+            {(
+              [
+                ["open", "Open"],
+                ["closed", "Closed & Merged"],
+                ["all", "All"],
+              ] as const
+            ).map(([st, label]) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => onStateFilterChange(st)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  stateFilter === st
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-0.5">
+            {(
+              [
+                ["all", "All"],
+                ["ready", "Ready"],
+                ["draft", "Draft"],
+              ] as const
+            ).map(([df, label]) => (
+              <button
+                key={df}
+                type="button"
+                onClick={() => setDraftFilter(df)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  draftFilter === df
+                    ? "bg-slate-700 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <input
+            type="search"
+            aria-label="Search pull requests"
+            value={prQuery}
+            onChange={(e) => onPrQueryChange(e.target.value)}
+            placeholder="Filter PRs, branch, repo..."
+            className="w-60 rounded-xl border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Errors */}
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+        >
+          Failed to load pull requests: {error}
+        </div>
+      )}
+
+      {data && data.errors.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+        >
+          <div className="font-semibold">Some repositories reported errors:</div>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {data.errors.map((err, idx) => (
+              <li key={idx}>{err}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* List */}
+      {loading && !data ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
+          Loading pull requests...
+        </div>
+      ) : data && !data.configured ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-8 text-center text-xs text-slate-400">
+          Configure GitHub integration (<code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-indigo-200">GITHUB_TOKEN</code> and tracked repositories) to view pull requests here.
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
+          No {stateFilter === "all" ? "" : `${stateFilter} `}pull requests match the current filters.
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75 divide-y divide-slate-800/80">
+          {filteredItems.map((pr) => {
+            const checkBadge = checksBadge(pr.checks);
+            return (
+              <div
+                key={`${pr.repo_slug}-${pr.number}`}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-800/45"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectPr(pr.repo_slug, pr.number)}
+                  className="min-w-0 flex-1 space-y-1.5 text-left"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <PrStatusIcon pr={pr} />
+                    <span className="text-sm font-medium text-slate-100 hover:text-indigo-200">
+                      {pr.title}
+                    </span>
+                    <span className="font-mono text-xs text-slate-500">#{pr.number}</span>
+                    {pr.state === "open" && pr.draft && (
+                      <span className="rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                        Draft
+                      </span>
+                    )}
+                    {checkBadge && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${checkBadge.className}`}
+                      >
+                        {checkBadge.icon}
+                        {checkBadge.label}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-medium text-slate-300">
+                      {pr.is_private && <Lock className="h-2.5 w-2.5 text-slate-500" />}
+                      {pr.repo_label}
+                    </span>
+
+                    {pr.head_ref && pr.base_ref && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                        {pr.head_ref} → {pr.base_ref}
+                      </span>
+                    )}
+
+                    {pr.labels.slice(0, 4).map((lbl) => (
+                      <span
+                        key={lbl.name}
+                        className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                        style={{
+                          borderColor: `#${lbl.color}66`,
+                          backgroundColor: `#${lbl.color}24`,
+                          color: "#f1f5f9",
+                        }}
+                      >
+                        {lbl.name}
+                      </span>
+                    ))}
+
+                    <span>
+                      {pr.author ? `${pr.author} · ` : ""}updated {relativeTime(pr.updated_at)}
+                    </span>
+                  </div>
+                </button>
+
+                <div className="flex shrink-0 items-center gap-3 text-xs text-slate-400">
+                  {pr.comments + pr.review_comments > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      {pr.comments + pr.review_comments}
+                    </span>
+                  )}
+                  <a
+                    href={pr.html_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`Open PR #${pr.number} on GitHub`}
+                    className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 transition hover:border-slate-600 hover:text-slate-100"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,12 +1,21 @@
 import type { ProxmoxSelection } from "./components/ProxmoxStatusPage";
 
-export type ActiveTab = "server" | "proxies" | "actions" | "containers" | "security" | "openrouter";
+export type ActiveTab =
+  | "server"
+  | "proxies"
+  | "actions"
+  | "prs"
+  | "containers"
+  | "security"
+  | "openrouter";
 export type ContainersView = "containers" | "stacks";
 
 export interface RouteState {
   tab: ActiveTab;
   issueRepoSlug: string | null;
   issueNumber: number | null;
+  prRepoSlug: string | null;
+  prNumber: number | null;
   commentId: number | null;
   proxmoxSelection: ProxmoxSelection;
   containersView: ContainersView;
@@ -43,6 +52,8 @@ export function parseRoute(pathname: string, hash: string): RouteState {
   const base: Omit<RouteState, "tab"> = {
     issueRepoSlug: null,
     issueNumber: null,
+    prRepoSlug: null,
+    prNumber: null,
     commentId: null,
     proxmoxSelection: null,
     containersView: "containers",
@@ -54,6 +65,27 @@ export function parseRoute(pathname: string, hash: string): RouteState {
   }
   if (path === "/openrouter") {
     return { ...base, tab: "openrouter" };
+  }
+  const prDetailMatch = path.match(/^\/prs\/([A-Za-z0-9._-]+)\/(\d+)$/);
+  if (prDetailMatch) {
+    return {
+      ...base,
+      tab: "prs",
+      prRepoSlug: prDetailMatch[1],
+      prNumber: Number(prDetailMatch[2]),
+      commentId,
+    };
+  }
+  const prRepoMatch = path.match(/^\/prs\/([A-Za-z0-9._-]+)$/);
+  if (prRepoMatch) {
+    return {
+      ...base,
+      tab: "prs",
+      prRepoSlug: prRepoMatch[1],
+    };
+  }
+  if (path === "/prs") {
+    return { ...base, tab: "prs" };
   }
   if (path === "/proxies") {
     return { ...base, tab: "proxies" };
