@@ -116,6 +116,12 @@ export interface IssueLabel {
   description?: string | null;
 }
 
+export interface IssueAssignee {
+  login: string;
+  avatar_url?: string | null;
+  html_url?: string | null;
+}
+
 export interface ActionItem {
   number: number;
   title: string;
@@ -123,6 +129,7 @@ export interface ActionItem {
   state: "open" | "closed";
   html_url: string;
   author?: string | null;
+  assignees?: IssueAssignee[];
   labels: IssueLabel[];
   comments: number;
   created_at: string;

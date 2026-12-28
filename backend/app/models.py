@@ -115,6 +115,12 @@ class IssueLabel(BaseModel):
     description: str | None = None
 
 
+class IssueAssignee(BaseModel):
+    login: str
+    avatar_url: str | None = None
+    html_url: str | None = None
+
+
 class ActionItem(BaseModel):
     number: int
     title: str
@@ -122,6 +128,7 @@ class ActionItem(BaseModel):
     state: Literal["open", "closed"]
     html_url: str
     author: str | None = None
+    assignees: list[IssueAssignee] = Field(default_factory=list)
     labels: list[IssueLabel] = Field(default_factory=list)
     comments: int = 0
     created_at: str

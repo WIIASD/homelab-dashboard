@@ -9,6 +9,7 @@ import httpx
 from app.config import Settings
 from app.models import (
     ActionItem,
+    IssueAssignee,
     IssueComment,
     IssueLabel,
     PullRequestCheckRun,
@@ -66,6 +67,32 @@ def _normalize_label_filters(
     return result
 
 
+def _normalize_assignees(raw: dict[str, Any]) -> list[IssueAssignee]:
+    candidates: list[Any] = []
+    raw_list = raw.get("assignees")
+    if isinstance(raw_list, list) and raw_list:
+        candidates.extend(raw_list)
+    elif isinstance(raw.get("assignee"), dict):
+        candidates.append(raw["assignee"])
+
+    assignees: list[IssueAssignee] = []
+    seen: set[str] = set()
+    for entry in candidates:
+        if not isinstance(entry, dict):
+            continue
+        login = str(entry.get("login") or "").strip()
+        if not login:
+            continue
+        key = login.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        avatar = str(entry.get("avatar_url") or "").strip() or None
+        html_url = str(entry.get("html_url") or "").strip() or None
+        assignees.append(IssueAssignee(login=login, avatar_url=avatar, html_url=html_url))
+    return assignees
+
+
 def _normalize_issue(raw: dict[str, Any]) -> ActionItem:
     labels = [
         _normalize_label(lbl)
@@ -82,6 +109,7 @@ def _normalize_issue(raw: dict[str, Any]) -> ActionItem:
         state=state,
         html_url=str(raw.get("html_url") or ""),
         author=author,
+        assignees=_normalize_assignees(raw),
         labels=labels,
         comments=int(raw.get("comments") or 0),
         created_at=str(raw.get("created_at") or ""),
@@ -339,6 +367,7 @@ class GitHubIssuesClient:
         label: str | None = None,
         labels: list[str] | str | None = None,
         query: str | None = None,
+        assignee: str | None = None,
         repo: str | None = None,
     ) -> list[ActionItem]:
         token, target_repo = self._ensure_configured(repo)
@@ -351,6 +380,8 @@ class GitHubIssuesClient:
         normalized_labels = _normalize_label_filters(label=label, labels=labels)
         if normalized_labels:
             params["labels"] = ",".join(normalized_labels)
+        if assignee and assignee.strip():
+            params["assignee"] = assignee.strip()
 
         async with self._build_client() as client:
             try:
@@ -382,6 +413,7 @@ class GitHubIssuesClient:
                 or needle in item.body.lower()
                 or needle in f"#{item.number}"
                 or any(needle in lbl.name.lower() for lbl in item.labels)
+                or any(needle in a.login.lower() for a in item.assignees)
             ]
         return items
 

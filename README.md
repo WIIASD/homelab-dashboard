@@ -14,7 +14,7 @@ Five focused tabs synced with clean URL paths:
   - Local SQLite persistence for pins, friendly display names, categories, and notes (automatically cleaned up on delete).
 - **Action Items (`#/actions`) — Read-Only GitHub Issues Viewer**
   - Dedicated GitHub-Issues-style page backed by a private GitHub repository (reachable even when your server is down).
-  - Filters out pull requests automatically; supports Open/Closed tabs, label filtering, and keyword search.
+  - Filters out pull requests automatically; supports Open/Closed tabs, multi-label filtering, assignee display & filtering (list badges, dropdown filter, and detail-view assignees), and keyword search.
   - Click any issue to open a full detail view with XSS-safe rendered Markdown (headings, checklists, code blocks, links) and the full comments timeline.
 - **Pull Requests (`/prs`) — Unified Multi-Repo PR Inbox**
   - Aggregates open, closed, and merged pull requests across all tracked GitHub repositories via `/api/prs` with live open-PR nav badge, repository pill filters, Ready/Draft filter, search, and CI check status badges.

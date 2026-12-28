@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  User,
   X,
 } from "lucide-react";
 import {
@@ -109,6 +110,45 @@ export function ActionItemsPage({
   const [availableRepos, setAvailableRepos] = useState<AvailableGitHubRepo[]>([]);
   const [availableLoading, setAvailableLoading] = useState(false);
   const [availableFilter, setAvailableFilter] = useState("");
+  const [assigneeFilter, setAssigneeFilter] = useState("all");
+
+  useEffect(() => {
+    setAssigneeFilter("all");
+  }, [activeRepoSlug, stateFilter]);
+
+  const { availableAssignees, assignedCount, unassignedCount } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let assigned = 0;
+    let unassigned = 0;
+    for (const item of items) {
+      const list = item.assignees ?? [];
+      if (list.length === 0) {
+        unassigned += 1;
+      } else {
+        assigned += 1;
+        for (const a of list) {
+          counts.set(a.login, (counts.get(a.login) ?? 0) + 1);
+        }
+      }
+    }
+    const sorted = Array.from(counts.entries())
+      .map(([login, count]) => ({ login, count }))
+      .sort((a, b) => a.login.toLowerCase().localeCompare(b.login.toLowerCase()));
+    return { availableAssignees: sorted, assignedCount: assigned, unassignedCount: unassigned };
+  }, [items]);
+
+  const displayedItems = useMemo(() => {
+    if (assigneeFilter === "all") return items;
+    if (assigneeFilter === "assigned") {
+      return items.filter((item) => (item.assignees ?? []).length > 0);
+    }
+    if (assigneeFilter === "unassigned") {
+      return items.filter((item) => (item.assignees ?? []).length === 0);
+    }
+    return items.filter((item) =>
+      (item.assignees ?? []).some((a) => a.login.toLowerCase() === assigneeFilter.toLowerCase()),
+    );
+  }, [items, assigneeFilter]);
 
   useEffect(() => {
     if (selectedIssueNumber === null) {
@@ -326,6 +366,47 @@ export function ActionItemsPage({
                   ))}
                 </div>
               )}
+
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <span className="inline-flex items-center gap-1.5 text-slate-400">
+                  <User className="h-3.5 w-3.5 text-slate-500" />
+                  {(issue.assignees ?? []).length > 0 ? "Assigned to" : "Unassigned"}
+                </span>
+                {(issue.assignees ?? []).map((assignee) => {
+                  const content = (
+                    <>
+                      {assignee.avatar_url ? (
+                        <img
+                          src={assignee.avatar_url}
+                          alt=""
+                          className="h-4 w-4 rounded-full object-cover"
+                        />
+                      ) : (
+                        <User className="h-3 w-3 text-indigo-300" />
+                      )}
+                      <span className="font-mono text-[11px]">@{assignee.login}</span>
+                    </>
+                  );
+                  return assignee.html_url ? (
+                    <a
+                      key={assignee.login}
+                      href={assignee.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
+                    >
+                      {content}
+                    </a>
+                  ) : (
+                    <span
+                      key={assignee.login}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-slate-200"
+                    >
+                      {content}
+                    </span>
+                  );
+                })}
+              </div>
             </header>
 
             {/* Body Card */}
@@ -411,7 +492,7 @@ export function ActionItemsPage({
           <h2 className="text-lg font-semibold tracking-tight text-slate-100">
             Action Items
             <span className="ml-2 rounded-full bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-300">
-              {items.length}
+              {displayedItems.length}
             </span>
           </h2>
           <p className="text-xs text-slate-400">
@@ -717,16 +798,34 @@ export function ActionItemsPage({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={issueQuery}
-              onChange={(e) => onIssueQueryChange(e.target.value)}
-              placeholder="Search issues..."
-              aria-label="Search action items"
-              className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
-            />
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+            <select
+              aria-label="Filter by assignee"
+              value={assigneeFilter}
+              onChange={(e) => setAssigneeFilter(e.target.value)}
+              className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-500"
+            >
+              <option value="all">All assignees</option>
+              <option value="assigned">Assigned ({assignedCount})</option>
+              <option value="unassigned">Unassigned ({unassignedCount})</option>
+              {availableAssignees.map((entry) => (
+                <option key={entry.login} value={entry.login}>
+                  @{entry.login} ({entry.count})
+                </option>
+              ))}
+            </select>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={issueQuery}
+                onChange={(e) => onIssueQueryChange(e.target.value)}
+                placeholder="Search issues..."
+                aria-label="Search action items"
+                className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-500"
+              />
+            </div>
           </div>
         </div>
 
@@ -783,16 +882,28 @@ export function ActionItemsPage({
               <div key={i} className="h-16 animate-pulse bg-slate-900/40" />
             ))}
           </div>
-        ) : items.length === 0 ? (
+        ) : displayedItems.length === 0 ? (
           <div className="space-y-2.5 px-6 py-12 text-center">
             <p className="text-sm font-medium text-slate-300">
               {error
                 ? "Waiting for GitHub connection"
-                : selectedLabels.length > 0
-                  ? `No ${stateFilter} action items match all selected labels`
-                  : `No ${stateFilter} action items`}
+                : assigneeFilter !== "all"
+                  ? `No ${stateFilter} action items match the selected assignee filter`
+                  : selectedLabels.length > 0
+                    ? `No ${stateFilter} action items match all selected labels`
+                    : `No ${stateFilter} action items`}
             </p>
-            {!error && selectedLabels.length > 0 && (
+            {!error && assigneeFilter !== "all" && (
+              <button
+                type="button"
+                onClick={() => setAssigneeFilter("all")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+                Clear assignee filter
+              </button>
+            )}
+            {!error && assigneeFilter === "all" && selectedLabels.length > 0 && (
               <button
                 type="button"
                 onClick={() => onLabelsFilterChange([])}
@@ -805,8 +916,11 @@ export function ActionItemsPage({
           </div>
         ) : (
           <ul className="divide-y divide-slate-800/80">
-            {items.map((item) => {
+            {displayedItems.map((item) => {
               const isClosed = item.state === "closed";
+              const assignees = item.assignees ?? [];
+              const visibleAssignees = assignees.slice(0, 2);
+              const extraAssignees = assignees.length - visibleAssignees.length;
               return (
                 <li
                   key={item.number}
@@ -849,7 +963,42 @@ export function ActionItemsPage({
                     </div>
                   </button>
 
-                  <div className="flex shrink-0 items-center gap-3 pt-0.5">
+                  <div className="flex shrink-0 items-center gap-2 pt-0.5">
+                    {visibleAssignees.length > 0 && (
+                      <div className="hidden items-center gap-1.5 sm:flex">
+                        {visibleAssignees.map((assignee) => (
+                          <span
+                            key={assignee.login}
+                            title={`Assigned to ${assignee.login}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-200"
+                          >
+                            {assignee.avatar_url ? (
+                              <img
+                                src={assignee.avatar_url}
+                                alt=""
+                                className="h-3.5 w-3.5 rounded-full object-cover"
+                              />
+                            ) : (
+                              <User className="h-3 w-3 text-slate-400" />
+                            )}
+                            <span className="max-w-[96px] truncate font-mono">
+                              {assignee.login}
+                            </span>
+                          </span>
+                        ))}
+                        {extraAssignees > 0 && (
+                          <span
+                            title={assignees
+                              .slice(2)
+                              .map((a) => a.login)
+                              .join(", ")}
+                            className="rounded-full border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
+                          >
+                            +{extraAssignees}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {item.comments > 0 && (
                       <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400">
                         <MessageSquare className="h-3 w-3" />

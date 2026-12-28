@@ -200,3 +200,113 @@ async def test_github_client_multi_label_filter() -> None:
         "bug",
         "area:docker,priority:low",
     ]
+
+
+async def test_github_client_assignees_normalization_and_filtering(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    seen_assignees: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/owner/ops/issues":
+            seen_assignees.append(request.url.params.get("assignee"))
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "number": 10,
+                        "title": "Fix networking",
+                        "body": "",
+                        "state": "open",
+                        "html_url": "https://github.com/owner/ops/issues/10",
+                        "assignees": [
+                            {
+                                "login": "alice",
+                                "avatar_url": "https://avatars.example/alice",
+                                "html_url": "https://github.com/alice",
+                            },
+                            {
+                                "login": "Alice",
+                                "avatar_url": "https://avatars.example/dup",
+                                "html_url": "https://github.com/alice",
+                            },
+                        ],
+                        "labels": [],
+                        "comments": 0,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-02T00:00:00Z",
+                    },
+                    {
+                        "number": 11,
+                        "title": "Fallback assignee",
+                        "body": "",
+                        "state": "open",
+                        "html_url": "https://github.com/owner/ops/issues/11",
+                        "assignee": {
+                            "login": "bob",
+                            "avatar_url": None,
+                            "html_url": "https://github.com/bob",
+                        },
+                        "labels": [],
+                        "comments": 0,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-02T00:00:00Z",
+                    },
+                ],
+            )
+        if request.url.path == "/repos/owner/ops/issues/10":
+            return httpx.Response(
+                200,
+                json={
+                    "number": 10,
+                    "title": "Fix networking",
+                    "body": "Body",
+                    "state": "open",
+                    "html_url": "https://github.com/owner/ops/issues/10",
+                    "user": {"login": "octocat"},
+                    "assignees": [
+                        {
+                            "login": "alice",
+                            "avatar_url": "https://avatars.example/alice",
+                            "html_url": "https://github.com/alice",
+                        }
+                    ],
+                    "labels": [],
+                    "comments": 0,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-02T00:00:00Z",
+                },
+            )
+        if request.url.path == "/repos/owner/ops/issues/10/comments":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        static_dir=tmp_path / "missing",
+        github_token="ghp_test",
+        github_issues_repo="owner/ops",
+    )
+    gh = GitHubIssuesClient(settings, transport=httpx.MockTransport(handler))
+
+    items = await gh.list_issues(state="open")
+    assert [a.login for a in items[0].assignees] == ["alice"]
+    assert items[0].assignees[0].html_url == "https://github.com/alice"
+    assert [a.login for a in items[1].assignees] == ["bob"]
+
+    by_query = await gh.list_issues(state="open", query="alice")
+    assert [i.number for i in by_query] == [10]
+
+    await gh.list_issues(state="open", assignee="alice")
+    await gh.list_issues(state="open", assignee="none")
+    detail, _ = await gh.get_issue_detail(10)
+    assert [a.login for a in detail.assignees] == ["alice"]
+
+    app = create_app(settings=settings, github_client=gh)
+    api_resp = TestClient(app).get("/api/issues?state=open&assignee=alice")
+    assert api_resp.status_code == 200
+    assert api_resp.json()["items"][0]["assignees"][0]["login"] == "alice"
+
+    assert seen_assignees == [None, None, "alice", "none", "alice"]

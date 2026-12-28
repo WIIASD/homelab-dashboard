@@ -90,6 +90,7 @@ async def list_issues(
     label: list[str] | None = Query(default=None),
     labels: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    assignee: str | None = Query(default=None),
     repo: str | None = Query(default=None),
 ) -> ActionItemListResponse:
     settings = request.app.state.settings
@@ -116,7 +117,11 @@ async def list_issues(
 
     try:
         items = await github_client.list_issues(
-            state=state, labels=combined_labels or None, query=q, repo=target_repo
+            state=state,
+            labels=combined_labels or None,
+            query=q,
+            assignee=assignee,
+            repo=target_repo,
         )
     except GitHubClientError as exc:
         return ActionItemListResponse(
