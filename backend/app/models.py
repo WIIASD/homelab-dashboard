@@ -918,3 +918,113 @@ class OpenRouterOverviewResponse(BaseModel):
     cached: bool = False
     fetched_at: str | None = None
     error: str | None = None
+
+
+PullRequestCheckState = Literal["success", "failure", "pending", "neutral", "unknown"]
+
+
+class PullRequestCheckRun(BaseModel):
+    name: str
+    status: str
+    conclusion: str | None = None
+    html_url: str | None = None
+    source: Literal["check_run", "workflow_run"] = "check_run"
+
+
+class PullRequestChecksSummary(BaseModel):
+    state: PullRequestCheckState = "unknown"
+    total: int = 0
+    passed: int = 0
+    failed: int = 0
+    pending: int = 0
+    items: list[PullRequestCheckRun] = Field(default_factory=list)
+
+
+class PullRequestItem(BaseModel):
+    number: int
+    title: str
+    body: str = ""
+    state: Literal["open", "closed", "merged"]
+    draft: bool = False
+    html_url: str
+    author: str | None = None
+    labels: list[IssueLabel] = Field(default_factory=list)
+    head_ref: str = ""
+    base_ref: str = ""
+    head_sha: str = ""
+    repo: str
+    repo_slug: str
+    repo_label: str
+    repo_url: str
+    is_private: bool | None = None
+    comments: int = 0
+    review_comments: int = 0
+    commits: int | None = None
+    additions: int | None = None
+    deletions: int | None = None
+    changed_files: int | None = None
+    mergeable: bool | None = None
+    mergeable_state: str | None = None
+    checks: PullRequestChecksSummary | None = None
+    created_at: str
+    updated_at: str
+    merged_at: str | None = None
+    closed_at: str | None = None
+
+
+class PullRequestRepoSummary(BaseModel):
+    slug: str
+    full_name: str
+    label: str
+    repo_url: str
+    open_count: int = 0
+    pr_count: int = 0
+    error: str | None = None
+
+
+class PullRequestListResponse(BaseModel):
+    items: list[PullRequestItem] = Field(default_factory=list)
+    repos: list[PullRequestRepoSummary] = Field(default_factory=list)
+    open_total: int = 0
+    configured: bool = False
+    errors: list[str] = Field(default_factory=list)
+    cached: bool = False
+    fetched_at: str | None = None
+
+
+class PullRequestFile(BaseModel):
+    filename: str
+    status: str
+    additions: int = 0
+    deletions: int = 0
+    changes: int = 0
+    previous_filename: str | None = None
+    blob_url: str | None = None
+
+
+class PullRequestReview(BaseModel):
+    id: int
+    author: str
+    state: str
+    body: str = ""
+    html_url: str = ""
+    submitted_at: str = ""
+
+
+class PullRequestReviewComment(BaseModel):
+    id: int
+    author: str
+    body: str = ""
+    path: str = ""
+    line: int | None = None
+    html_url: str = ""
+    created_at: str = ""
+
+
+class PullRequestDetailResponse(BaseModel):
+    item: PullRequestItem
+    checks: PullRequestChecksSummary
+    files: list[PullRequestFile] = Field(default_factory=list)
+    comments: list[IssueComment] = Field(default_factory=list)
+    reviews: list[PullRequestReview] = Field(default_factory=list)
+    review_comments: list[PullRequestReviewComment] = Field(default_factory=list)

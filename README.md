@@ -16,6 +16,9 @@ Five focused tabs synced with clean URL paths:
   - Dedicated GitHub-Issues-style page backed by a private GitHub repository (reachable even when your server is down).
   - Filters out pull requests automatically; supports Open/Closed tabs, label filtering, and keyword search.
   - Click any issue to open a full detail view with XSS-safe rendered Markdown (headings, checklists, code blocks, links) and the full comments timeline.
+- **Pull Requests (`/prs`) — Unified Multi-Repo PR Inbox**
+  - Aggregates open, closed, and merged pull requests across all tracked GitHub repositories via `/api/prs` with live open-PR nav badge, repository pill filters, Ready/Draft filter, search, and CI check status badges.
+  - Click any PR to open a read-only detail view (`/api/prs/{repo_slug}/{number}`) with CI checks, Markdown description, reviews, comments, inline review comments, and a **Files Changed** sub-tab.
 - **Server Status (`#/server`) — Proxmox + TrueNAS Monitoring & Real vs. Cached Memory**
   - Live CPU, memory, root disk, swap, load average, and uptime monitoring for your Proxmox host and VMs/LXCs (templates filtered out), with a 15-second auto-refresh toggle and Proxmox Web UI shortcut.
   - **Real vs. Cached stacked memory bars**: reads Linux `/proc/meminfo` (bind-mounted read-only) for the host VM (`Apps` vs `Page Cache`) and TrueNAS Reporting API (`Services` vs `ZFS ARC`).

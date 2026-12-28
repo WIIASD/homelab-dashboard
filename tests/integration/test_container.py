@@ -311,6 +311,116 @@ def make_github_handler(state: MockState):
                     ],
                 )
                 return
+            if self.path.startswith("/repos/test/ops/pulls/10/files"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "filename": "README.md",
+                            "status": "modified",
+                            "additions": 4,
+                            "deletions": 1,
+                            "changes": 5,
+                            "blob_url": "https://github.com/test/ops/blob/sha10/README.md",
+                        }
+                    ],
+                )
+                return
+            if self.path.startswith("/repos/test/ops/pulls/10/reviews"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "id": 500,
+                            "user": {"login": "reviewer"},
+                            "state": "APPROVED",
+                            "body": "Ship it",
+                            "html_url": "https://github.com/test/ops/pull/10#pullrequestreview-500",
+                            "submitted_at": "2026-01-02T01:00:00Z",
+                        }
+                    ],
+                )
+                return
+            if self.path.startswith("/repos/test/ops/pulls/10/comments"):
+                self._send_json(200, [])
+                return
+            if self.path.startswith("/repos/test/ops/issues/10/comments"):
+                self._send_json(200, [])
+                return
+            if self.path == "/repos/test/ops/pulls/10":
+                self._send_json(
+                    200,
+                    {
+                        "number": 10,
+                        "title": "Mock pull request",
+                        "body": "Adds docs",
+                        "state": "open",
+                        "draft": False,
+                        "html_url": "https://github.com/test/ops/pull/10",
+                        "user": {"login": "author"},
+                        "labels": [],
+                        "head": {
+                            "ref": "docs/update",
+                            "sha": "sha10",
+                            "repo": {"private": True},
+                        },
+                        "base": {"ref": "main", "repo": {"private": True}},
+                        "comments": 0,
+                        "review_comments": 0,
+                        "commits": 1,
+                        "additions": 4,
+                        "deletions": 1,
+                        "changed_files": 1,
+                        "mergeable": True,
+                        "mergeable_state": "clean",
+                        "created_at": "2026-01-02T00:00:00Z",
+                        "updated_at": "2026-01-02T00:30:00Z",
+                    },
+                )
+                return
+            if self.path.startswith("/repos/test/ops/pulls"):
+                self._send_json(
+                    200,
+                    [
+                        {
+                            "number": 10,
+                            "title": "Mock pull request",
+                            "body": "Adds docs",
+                            "state": "open",
+                            "draft": False,
+                            "html_url": "https://github.com/test/ops/pull/10",
+                            "user": {"login": "author"},
+                            "labels": [],
+                            "head": {
+                                "ref": "docs/update",
+                                "sha": "sha10",
+                                "repo": {"private": True},
+                            },
+                            "base": {"ref": "main", "repo": {"private": True}},
+                            "comments": 0,
+                            "review_comments": 0,
+                            "created_at": "2026-01-02T00:00:00Z",
+                            "updated_at": "2026-01-02T00:30:00Z",
+                        }
+                    ],
+                )
+                return
+            if self.path.startswith("/repos/test/app/pulls"):
+                self._send_json(200, [])
+                return
+            if "/commits/" in self.path and "/check-runs" in self.path:
+                self._send_json(
+                    200,
+                    {
+                        "check_runs": [
+                            {"name": "ci", "status": "completed", "conclusion": "success"}
+                        ]
+                    },
+                )
+                return
+            if "/actions/runs" in self.path:
+                self._send_json(200, {"workflow_runs": []})
+                return
             if self.path.startswith("/repos/test/ops/issues"):
                 qs = parse_qs(urlparse(self.path).query)
                 if "state=closed" in self.path:
@@ -1083,7 +1193,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
         assert resp.status == 200
         assert '<div id="root"></div>' in html
 
-    for spa_path in ("/actions/1", "/actions/app/1", "/proxies", "/containers/stacks/1", "/openrouter"):
+    for spa_path in ("/actions/1", "/actions/app/1", "/proxies", "/containers/stacks/1", "/openrouter", "/prs"):
         with urllib.request.urlopen(f"{base_url}{spa_path}", timeout=5) as resp:
             ctype = resp.headers.get("Content-Type", "")
             body = resp.read().decode("utf-8")
@@ -1369,6 +1479,20 @@ def run_assertions(base_url: str, state: MockState) -> None:
     assert or_data["activity_summary"]["total_requests"] == 10
     assert len(or_data["managed_keys"]) == 1
     assert len(or_data["snapshots"]) >= 1
+
+    code, prs = http_json(f"{base_url}/api/prs?state=open")
+    assert code == 200
+    assert prs["configured"] is True
+    assert prs["open_total"] >= 1
+    assert prs["items"][0]["checks"]["state"] == "success"
+    pr_slug = prs["items"][0]["repo_slug"]
+    pr_num = prs["items"][0]["number"]
+
+    code, pr_detail = http_json(f"{base_url}/api/prs/{pr_slug}/{pr_num}")
+    assert code == 200
+    assert pr_detail["item"]["number"] == pr_num
+    assert pr_detail["checks"]["state"] == "success"
+    assert len(pr_detail["files"]) >= 1
 
 
 def main() -> None:

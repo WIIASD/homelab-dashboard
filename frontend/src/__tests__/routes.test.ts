@@ -4,6 +4,8 @@ import { normalizeLegacyHash, parseRoute } from "../routes";
 const base = {
   issueRepoSlug: null,
   issueNumber: null,
+  prRepoSlug: null,
+  prNumber: null,
   commentId: null,
   proxmoxSelection: null,
   containersView: "containers" as const,
@@ -20,6 +22,26 @@ describe("routes", () => {
     expect(parseRoute("/security/", "")).toEqual({ ...base, tab: "security" });
     expect(parseRoute("/openrouter", "")).toEqual({ ...base, tab: "openrouter" });
     expect(parseRoute("/openrouter/", "")).toEqual({ ...base, tab: "openrouter" });
+    expect(parseRoute("/prs", "")).toEqual({ ...base, tab: "prs" });
+    expect(parseRoute("/prs/", "")).toEqual({ ...base, tab: "prs" });
+    expect(parseRoute("/prs/my-app", "")).toEqual({
+      ...base,
+      tab: "prs",
+      prRepoSlug: "my-app",
+    });
+    expect(parseRoute("/prs/my-app/42", "")).toEqual({
+      ...base,
+      tab: "prs",
+      prRepoSlug: "my-app",
+      prNumber: 42,
+    });
+    expect(parseRoute("/prs/my-app/42", "#comment-99")).toEqual({
+      ...base,
+      tab: "prs",
+      prRepoSlug: "my-app",
+      prNumber: 42,
+      commentId: 99,
+    });
     expect(parseRoute("/containers/stacks", "")).toEqual({
       ...base,
       tab: "containers",
@@ -95,6 +117,13 @@ describe("routes", () => {
     expect(parseRoute("/", "#/containers")).toEqual({ ...base, tab: "containers" });
     expect(parseRoute("/", "#/security")).toEqual({ ...base, tab: "security" });
     expect(parseRoute("/", "#/openrouter")).toEqual({ ...base, tab: "openrouter" });
+    expect(parseRoute("/", "#/prs")).toEqual({ ...base, tab: "prs" });
+    expect(parseRoute("/", "#/prs/my-app/42")).toEqual({
+      ...base,
+      tab: "prs",
+      prRepoSlug: "my-app",
+      prNumber: 42,
+    });
     expect(parseRoute("/", "#/containers/stacks/39")).toEqual({
       ...base,
       tab: "containers",
