@@ -190,6 +190,7 @@ export async function fetchIssues(params: {
   label?: string;
   labels?: string[];
   q?: string;
+  assignee?: string;
   repo?: string | null;
 }): Promise<ActionItemListResponse> {
   const search = new URLSearchParams({ state: params.state });
@@ -202,6 +203,7 @@ export async function fetchIssues(params: {
     search.set("label", params.label);
   }
   if (params.q) search.set("q", params.q);
+  if (params.assignee) search.set("assignee", params.assignee);
   if (params.repo) search.set("repo", params.repo);
   const res = await apiFetch(`/api/issues?${search.toString()}`);
   if (!res.ok) throw new Error(await parseError(res));

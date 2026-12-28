@@ -43,6 +43,13 @@ class MockState:
                     {"name": "area:networking", "color": "1d76db"},
                     {"name": "priority:high", "color": "d73a4a"},
                 ],
+                "assignees": [
+                    {
+                        "login": "maintainer",
+                        "avatar_url": "https://avatars.example/u/1",
+                        "html_url": "https://github.com/maintainer",
+                    }
+                ],
                 "comments": 0,
                 "created_at": "2026-01-01T00:00:00Z",
                 "updated_at": "2026-01-01T00:00:00Z",
@@ -1293,6 +1300,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
         f"{base_url}/api/issues?state=open&labels=area:networking,priority:high"
     )
     assert code == 200 and len(multi_csv["items"]) == 1 and multi_csv["items"][0]["number"] == 1
+    assert multi_csv["items"][0]["assignees"][0]["login"] == "maintainer"
 
     code, multi_miss = http_json(
         f"{base_url}/api/issues?state=open&label=area:networking&label=nonexistent"
@@ -1322,6 +1330,7 @@ def run_assertions(base_url: str, state: MockState) -> None:
     code, detail = http_json(f"{base_url}/api/issues/1")
     assert code == 200
     assert detail["item"]["author"] == "tester"
+    assert detail["item"]["assignees"][0]["login"] == "maintainer"
     assert len(detail["comments"]) == 1
     assert detail["comments"][0]["author"] == "reviewer"
 

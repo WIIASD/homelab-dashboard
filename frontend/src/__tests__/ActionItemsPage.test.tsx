@@ -42,6 +42,13 @@ vi.mock("../api", async () => {
         state: "open",
         html_url: "https://github.com/owner/ops/issues/42",
         author: "octocat",
+        assignees: [
+          {
+            login: "alice",
+            avatar_url: "https://avatars.example/alice",
+            html_url: "https://github.com/alice",
+          },
+        ],
         labels: [{ name: "area:docker", color: "0075ca", description: "Docker" }],
         comments: 1,
         created_at: "2026-01-01T00:00:00Z",
@@ -144,6 +151,11 @@ describe("ActionItemsPage", () => {
     expect(screen.getByText("Verify TLS")).toBeInTheDocument();
     expect(screen.getByText("staging")).toBeInTheDocument();
     expect(screen.getByText("Read-only")).toBeInTheDocument();
+    expect(screen.getByText("Assigned to")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "@alice" })).toHaveAttribute(
+      "href",
+      "https://github.com/alice",
+    );
 
     await user.click(screen.getByRole("button", { name: /Back to Action Items/i }));
     expect(onSelectIssue).toHaveBeenCalledWith(null);
@@ -332,5 +344,72 @@ describe("ActionItemsPage", () => {
 
     await user.click(clearButtons[0]);
     expect(onLabelsFilterChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it("displays assignee badges and filters by assignee", async () => {
+    const user = userEvent.setup();
+    const assignedIssues: ActionItem[] = [
+      {
+        ...sampleIssues[0],
+        number: 1,
+        title: "Assigned to Alice",
+        assignees: [
+          {
+            login: "alice",
+            avatar_url: "https://avatars.example/alice",
+            html_url: "https://github.com/alice",
+          },
+        ],
+      },
+      {
+        ...sampleIssues[0],
+        number: 2,
+        title: "Unassigned task",
+        assignees: [],
+      },
+    ];
+
+    render(
+      <ActionItemsPage
+        items={assignedIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTitle("Assigned to alice")).toBeInTheDocument();
+    expect(screen.getByText("Assigned to Alice")).toBeInTheDocument();
+    expect(screen.getByText("Unassigned task")).toBeInTheDocument();
+
+    const select = screen.getByLabelText("Filter by assignee");
+    await user.selectOptions(select, "unassigned");
+    expect(screen.queryByText("Assigned to Alice")).not.toBeInTheDocument();
+    expect(screen.getByText("Unassigned task")).toBeInTheDocument();
+
+    await user.selectOptions(select, "alice");
+    expect(screen.getByText("Assigned to Alice")).toBeInTheDocument();
+    expect(screen.queryByText("Unassigned task")).not.toBeInTheDocument();
+
+    await user.selectOptions(select, "assigned");
+    expect(screen.getByText("Assigned to Alice")).toBeInTheDocument();
+    expect(screen.queryByText("Unassigned task")).not.toBeInTheDocument();
+
+    await user.selectOptions(select, "all");
+    expect(screen.getByText("Assigned to Alice")).toBeInTheDocument();
+    expect(screen.getByText("Unassigned task")).toBeInTheDocument();
   });
 });
