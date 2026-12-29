@@ -23,6 +23,7 @@ from app.models import (
     TrackedIssueRepoStatus,
     TrackedRepoListResponse,
     UpdateActionItemRequest,
+    UpdateTrackedRepoRequest,
 )
 from app.services.github_client import GitHubClientError
 
@@ -50,6 +51,13 @@ def _invalidate_repo_enrich_cache(request: Request, full_name: str | None = None
         cache.clear()
     else:
         cache.pop(full_name.strip().lower(), None)
+
+
+def _is_repo_notifications_enabled(request: Request, target_repo: str | None) -> bool:
+    if not target_repo:
+        return True
+    entry = request.app.state.metadata_store.get_tracked_repo(target_repo)
+    return entry.notifications_enabled if entry is not None else True
 
 
 def _resolve_target_repo(request: Request, repo_ref: str | None) -> tuple[str | None, str | None]:
@@ -126,8 +134,13 @@ async def _enrich_repo(
 
     if open_items is not None:
         open_count = len(open_items)
-        annotated = request.app.state.metadata_store.annotate_issues(entry.full_name, open_items)
-        unread_count = sum(1 for item in annotated if item.unread)
+        if entry.notifications_enabled:
+            annotated = request.app.state.metadata_store.annotate_issues(
+                entry.full_name, open_items
+            )
+            unread_count = sum(1 for item in annotated if item.unread)
+        else:
+            unread_count = 0
 
     return TrackedIssueRepoStatus(
         **entry.model_dump(),
@@ -195,8 +208,11 @@ async def list_issues(
             error=str(exc),
         )
 
-    items = request.app.state.metadata_store.annotate_issues(target_repo, items)
-    unread_count = sum(1 for item in items if item.unread)
+    if _is_repo_notifications_enabled(request, target_repo):
+        items = request.app.state.metadata_store.annotate_issues(target_repo, items)
+        unread_count = sum(1 for item in items if item.unread)
+    else:
+        unread_count = 0
     return ActionItemListResponse(
         items=items,
         configured=True,
@@ -315,6 +331,20 @@ async def add_tracked_repo(
     return await _enrich_repo(request, entry, refresh=True)
 
 
+@router.patch("/repos/{slug}", response_model=TrackedIssueRepoStatus)
+async def update_tracked_repo(
+    slug: str,
+    payload: UpdateTrackedRepoRequest,
+    request: Request,
+) -> TrackedIssueRepoStatus:
+    updated = request.app.state.metadata_store.update_tracked_repo_notifications(
+        slug, payload.notifications_enabled
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Tracked repository '{slug}' not found.")
+    return await _enrich_repo(request, updated, refresh=False)
+
+
 @router.delete("/repos/{slug}")
 async def remove_tracked_repo(slug: str, request: Request) -> dict[str, object]:
     store = request.app.state.metadata_store
@@ -356,7 +386,7 @@ async def get_issue_detail(
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    if target_repo:
+    if target_repo and _is_repo_notifications_enabled(request, target_repo):
         item = request.app.state.metadata_store.annotate_issue(target_repo, item)
 
     return ActionItemDetailResponse(

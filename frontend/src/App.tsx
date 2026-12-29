@@ -31,6 +31,7 @@ import {
   logout,
   setUnauthorizedHandler,
   updateProxyMetadata,
+  updateTrackedIssueRepo,
 } from "./api";
 import { ActionItemsPage } from "./components/ActionItemsPage";
 import { LoginScreen } from "./components/LoginScreen";
@@ -809,9 +810,32 @@ export function App() {
     [prsData],
   );
 
+  const handleToggleRepoNotifications = useCallback(
+    async (slug: string, enabled: boolean) => {
+      const updated = await updateTrackedIssueRepo(slug, { notifications_enabled: enabled });
+      setTrackedRepos((prev) => prev.map((r) => (r.slug === updated.slug ? updated : r)));
+      const refreshes: Promise<unknown>[] = [loadPullRequests(false)];
+      if (
+        activeRepo?.slug === updated.slug ||
+        activeRepoParam === updated.slug ||
+        (activeRepoParam === null && updated.is_default)
+      ) {
+        refreshes.push(loadIssues());
+      }
+      if (prState !== "open" || Boolean(route.prRepoSlug)) {
+        refreshes.push(loadGlobalPrBadges());
+      }
+      await Promise.allSettled(refreshes);
+    },
+    [activeRepo, activeRepoParam, loadIssues, loadPullRequests, loadGlobalPrBadges, prState, route.prRepoSlug],
+  );
+
   const unreadIssueCount = useMemo(() => {
     if (trackedRepos.some((r) => r.unread_count !== undefined && r.unread_count !== null)) {
-      return trackedRepos.reduce((acc, r) => acc + (r.unread_count ?? 0), 0);
+      return trackedRepos.reduce(
+        (acc, r) => acc + (r.notifications_enabled === false ? 0 : (r.unread_count ?? 0)),
+        0,
+      );
     }
     return issues.filter((i) => i.unread).length;
   }, [trackedRepos, issues]);
@@ -1204,6 +1228,7 @@ export function App() {
             onSelectIssue={handleSelectIssue}
             onIssueReadStateChange={handleIssueReadStateChange}
             onRepoMarkedAllRead={handleRepoMarkedAllRead}
+            onToggleRepoNotifications={handleToggleRepoNotifications}
             onRefresh={async () => {
               setRefreshing(true);
               await Promise.all([
@@ -1330,6 +1355,7 @@ export function App() {
             onSelectPr={handleSelectPr}
             onPrReadStateChange={handlePrReadStateChange}
             onPrsMarkedAllRead={handlePrsMarkedAllRead}
+            onToggleRepoNotifications={handleToggleRepoNotifications}
             onRefresh={async () => {
               setRefreshing(true);
               await loadPullRequests(true);

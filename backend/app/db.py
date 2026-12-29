@@ -98,10 +98,20 @@ class MetadataStore:
                     label TEXT NOT NULL,
                     is_default INTEGER NOT NULL DEFAULT 0,
                     sort_order INTEGER NOT NULL DEFAULT 0,
+                    notifications_enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            tracked_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(tracked_issue_repos)").fetchall()
+            }
+            if "notifications_enabled" not in tracked_cols:
+                conn.execute(
+                    "ALTER TABLE tracked_issue_repos "
+                    "ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1"
+                )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS seeded_issue_repos (
@@ -266,6 +276,7 @@ class MetadataStore:
             label=row["label"],
             is_default=bool(row["is_default"]),
             sort_order=int(row["sort_order"]),
+            notifications_enabled=bool(row["notifications_enabled"]),
             created_at=row["created_at"],
         )
 
@@ -322,7 +333,8 @@ class MetadataStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT slug, full_name, label, is_default, sort_order, created_at
+                SELECT slug, full_name, label, is_default, sort_order,
+                       notifications_enabled, created_at
                 FROM tracked_issue_repos
                 ORDER BY is_default DESC, sort_order ASC, LOWER(label) ASC
                 """
@@ -336,7 +348,8 @@ class MetadataStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT slug, full_name, label, is_default, sort_order, created_at
+                SELECT slug, full_name, label, is_default, sort_order,
+                       notifications_enabled, created_at
                 FROM tracked_issue_repos
                 WHERE LOWER(slug) = LOWER(?) OR LOWER(full_name) = LOWER(?)
                 LIMIT 1
@@ -349,7 +362,8 @@ class MetadataStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT slug, full_name, label, is_default, sort_order, created_at
+                SELECT slug, full_name, label, is_default, sort_order,
+                       notifications_enabled, created_at
                 FROM tracked_issue_repos
                 ORDER BY is_default DESC, sort_order ASC, LOWER(label) ASC
                 LIMIT 1
@@ -388,9 +402,10 @@ class MetadataStore:
             conn.execute(
                 """
                 INSERT INTO tracked_issue_repos (
-                    slug, full_name, label, is_default, sort_order, created_at
+                    slug, full_name, label, is_default, sort_order,
+                    notifications_enabled, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
                 """,
                 (slug, cleaned, resolved_label, default_flag, next_order, now),
             )
@@ -402,8 +417,43 @@ class MetadataStore:
             label=resolved_label,
             is_default=bool(default_flag),
             sort_order=next_order,
+            notifications_enabled=True,
             created_at=now,
         )
+
+    def update_tracked_repo_notifications(
+        self, slug_or_name: str, notifications_enabled: bool
+    ) -> TrackedIssueRepo | None:
+        cleaned = slug_or_name.strip()
+        if not cleaned:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT slug
+                FROM tracked_issue_repos
+                WHERE LOWER(slug) = LOWER(?) OR LOWER(full_name) = LOWER(?)
+                LIMIT 1
+                """,
+                (cleaned, cleaned),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "UPDATE tracked_issue_repos SET notifications_enabled = ? WHERE slug = ?",
+                (int(notifications_enabled), row["slug"]),
+            )
+            conn.commit()
+            updated = conn.execute(
+                """
+                SELECT slug, full_name, label, is_default, sort_order,
+                       notifications_enabled, created_at
+                FROM tracked_issue_repos
+                WHERE slug = ?
+                """,
+                (row["slug"],),
+            ).fetchone()
+        return self._row_to_repo(updated) if updated is not None else None
 
     def remove_tracked_repo(self, slug: str) -> bool:
         with self._connect() as conn:

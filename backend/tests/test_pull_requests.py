@@ -521,3 +521,93 @@ def test_pr_read_state_api_cache_freshness_and_security(tmp_path: Path) -> None:
     ro_client = TestClient(ro_app)
     assert ro_client.post("/api/prs/app/7/read", json={"unread": False}).status_code == 403
     assert ro_client.post("/api/prs/mark-all-read", json={}).status_code == 403
+
+
+def test_repo_notifications_toggle_gates_cached_prs(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def _raw_pr(num: int, repo_name: str, updated_at: str) -> dict:
+        return {
+            "number": num,
+            "title": f"PR {num}",
+            "body": "Body",
+            "state": "open",
+            "draft": False,
+            "html_url": f"https://github.com/{repo_name}/pull/{num}",
+            "user": {"login": "dev"},
+            "labels": [],
+            "head": {"ref": f"feat/{num}", "sha": f"sha{num}", "repo": {"private": True}},
+            "base": {"ref": "main", "repo": {"private": True}},
+            "comments": 0,
+            "review_comments": 0,
+            "created_at": "2026-12-10T00:00:00Z",
+            "updated_at": updated_at,
+        }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/repos/owner/app":
+            return httpx.Response(
+                200, json={"full_name": "owner/app", "private": True, "open_issues_count": 0}
+            )
+        if request.url.path == "/repos/owner/app/issues":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/repos/owner/app/pulls":
+            return httpx.Response(200, json=[_raw_pr(7, "owner/app", "2026-12-12T00:00:00Z")])
+        if request.url.path == "/repos/owner/other/pulls":
+            return httpx.Response(200, json=[_raw_pr(8, "owner/other", "2026-12-12T01:00:00Z")])
+        if request.url.path == "/repos/owner/app/pulls/7":
+            return httpx.Response(200, json=_raw_pr(7, "owner/app", "2026-12-12T00:00:00Z"))
+        if request.url.path.endswith("/check-runs"):
+            return httpx.Response(200, json={"check_runs": []})
+        if request.url.path.endswith("/actions/runs"):
+            return httpx.Response(200, json={"workflow_runs": []})
+        if request.url.path.endswith(("/files", "/comments", "/reviews")):
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        static_dir=tmp_path / "missing",
+        github_token="tok",
+        github_issues_repos=("owner/app", "owner/other"),
+    )
+    app = create_app(
+        settings=settings,
+        github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(handler)),
+    )
+    client = TestClient(app)
+
+    # Warm the 30s PR cache
+    first = client.get("/api/prs?state=open").json()
+    assert first["unread_count"] == 2
+    pull_calls_before = sum(1 for p in calls if p.endswith("/pulls"))
+
+    # Mute app via PATCH /api/issues/repos/app
+    assert (
+        client.patch("/api/issues/repos/app", json={"notifications_enabled": False}).status_code
+        == 200
+    )
+
+    # Cached GET /api/prs reflects muted state immediately with zero extra /pulls calls
+    cached_muted = client.get("/api/prs?state=open").json()
+    assert cached_muted["cached"] is True
+    assert cached_muted["unread_count"] == 1
+    assert sum(1 for p in calls if p.endswith("/pulls")) == pull_calls_before
+    repos_map = {r["slug"]: r for r in cached_muted["repos"]}
+    assert repos_map["app"]["notifications_enabled"] is False
+    assert repos_map["app"]["unread_count"] == 0
+    assert repos_map["other"]["notifications_enabled"] is True
+    assert repos_map["other"]["unread_count"] == 1
+    items_map = {i["number"]: i["unread"] for i in cached_muted["items"]}
+    assert items_map == {7: False, 8: True}
+    assert client.get("/api/prs/app/7").json()["item"]["unread"] is False
+
+    # Re-enable restores unread status immediately on cached response
+    assert (
+        client.patch("/api/issues/repos/app", json={"notifications_enabled": True}).status_code
+        == 200
+    )
+    restored = client.get("/api/prs?state=open").json()
+    assert restored["unread_count"] == 2
+    assert {i["number"]: i["unread"] for i in restored["items"]} == {7: True, 8: True}

@@ -191,7 +191,12 @@ class TrackedIssueRepo(BaseModel):
     label: str
     is_default: bool = False
     sort_order: int = 0
+    notifications_enabled: bool = True
     created_at: str
+
+
+class UpdateTrackedRepoRequest(BaseModel):
+    notifications_enabled: bool
 
 
 class TrackedIssueRepoStatus(TrackedIssueRepo):
@@ -1026,6 +1031,7 @@ class PullRequestRepoSummary(BaseModel):
     open_count: int = 0
     pr_count: int = 0
     unread_count: int = 0
+    notifications_enabled: bool = True
     error: str | None = None
 
 
