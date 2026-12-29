@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   CheckSquare,
@@ -98,6 +98,16 @@ function StatusPill({
 
 const EMPTY_SUMMARY: ContainerSummary = { total: 0, running: 0, attention: 0, stopped: 0 };
 const EMPTY_STACK_SUMMARY: StackSummaryCounts = { total: 0, active: 0, inactive: 0 };
+const LIVE_POLL_INTERVAL_MS = 60_000;
+const LIVE_POLL_STORAGE_KEY = "homelab_live_poll";
+
+function readInitialLivePoll(): boolean {
+  try {
+    return window.localStorage.getItem(LIVE_POLL_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 export function App() {
   const [route, setRoute] = useState<RouteState>(() =>
@@ -179,6 +189,10 @@ export function App() {
   const [issueLabels, setIssueLabels] = useState<string[]>([]);
   const [issueQuery, setIssueQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [livePollEnabled, setLivePollEnabled] = useState<boolean>(readInitialLivePoll);
+  const [lastAutoSyncedAt, setLastAutoSyncedAt] = useState<string | null>(null);
+  const lastPollAtRef = useRef<number>(Date.now());
+  const pollInFlightRef = useRef<boolean>(false);
 
   const navigate = useCallback((path: string) => {
     if (window.location.pathname + window.location.hash !== path) {
@@ -233,9 +247,9 @@ export function App() {
   const activeRepoParam =
     route.issueRepoSlug ?? (activeRepo && !activeRepo.is_default ? activeRepo.slug : null);
 
-  const loadTrackedRepos = useCallback(async () => {
+  const loadTrackedRepos = useCallback(async (refresh = false) => {
     try {
-      const data = await fetchTrackedIssueRepos();
+      const data = await fetchTrackedIssueRepos(refresh);
       setTrackedRepos(data.items);
       const totalOpen = data.items.reduce((acc, r) => acc + (r.open_count ?? 0), 0);
       if (data.items.length > 0 && data.items.some((r) => r.open_count !== null)) {
@@ -405,6 +419,70 @@ export function App() {
     [prState, route.prRepoSlug],
   );
 
+  const loadGlobalPrBadges = useCallback(async () => {
+    try {
+      const data = await fetchPullRequests({
+        state: "open",
+        repo: null,
+        refresh: false,
+      });
+      setOpenPrCount(data.open_total);
+      setUnreadPrCount(
+        data.unread_count ?? data.items.filter((pr) => pr.unread).length,
+      );
+    } catch {
+      // ignore badge refresh errors
+    }
+  }, []);
+
+  const runBackgroundPoll = useCallback(async () => {
+    if (pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
+    lastPollAtRef.current = Date.now();
+    try {
+      const tasks: Promise<unknown>[] = [
+        loadTrackedRepos(false),
+        loadContainers(),
+        loadWatchtower(),
+        loadOpenRouter(false),
+      ];
+      if (route.tab === "actions") {
+        tasks.push(loadIssues());
+      }
+      if (prState === "open" && !route.prRepoSlug) {
+        tasks.push(loadPullRequests(false));
+      } else {
+        tasks.push(loadGlobalPrBadges());
+        if (route.tab === "prs") {
+          tasks.push(loadPullRequests(false));
+        }
+      }
+      if (route.tab === "proxies") {
+        tasks.push(loadProxies(false));
+      }
+      if (route.tab === "security") {
+        tasks.push(loadSecurity(false));
+      }
+      await Promise.allSettled(tasks);
+    } finally {
+      pollInFlightRef.current = false;
+      setLastAutoSyncedAt(new Date().toISOString());
+    }
+  }, [
+    loadTrackedRepos,
+    loadIssues,
+    loadPullRequests,
+    loadGlobalPrBadges,
+    loadContainers,
+    loadWatchtower,
+    loadOpenRouter,
+    loadProxies,
+    loadSecurity,
+    route.tab,
+    route.prRepoSlug,
+    prState,
+  ]);
+
   const isReady = !authLoading && Boolean(authStatus && (!authStatus.auth_enabled || authStatus.authenticated));
 
   useEffect(() => {
@@ -490,6 +568,28 @@ export function App() {
     loadContainerStats(false);
   }, [isReady, route.tab, portainerConfigured, loadContainerStats]);
 
+  useEffect(() => {
+    if (!isReady || !livePollEnabled) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void runBackgroundPoll();
+      }
+    }, LIVE_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (
+        document.visibilityState === "visible" &&
+        Date.now() - lastPollAtRef.current >= LIVE_POLL_INTERVAL_MS
+      ) {
+        void runBackgroundPoll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isReady, livePollEnabled, runBackgroundPoll]);
+
   const handleLogout = async () => {
     await logout();
     setAuthStatus((prev) =>
@@ -499,11 +599,23 @@ export function App() {
     );
   };
 
+  const handleToggleLivePoll = () => {
+    setLivePollEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(LIVE_POLL_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
   const handleRefreshAll = async () => {
     setRefreshing(true);
     await Promise.all([
       loadProxies(true),
-      loadTrackedRepos(),
+      loadTrackedRepos(true),
       loadIssues(),
       loadProxmox(true),
       loadContainers(),
@@ -514,6 +626,8 @@ export function App() {
       loadPullRequests(true),
       fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
     ]);
+    lastPollAtRef.current = Date.now();
+    setLastAutoSyncedAt(new Date().toISOString());
     setRefreshing(false);
   };
 
@@ -702,6 +816,11 @@ export function App() {
     return issues.filter((i) => i.unread).length;
   }, [trackedRepos, issues]);
 
+  useEffect(() => {
+    const totalUnread = unreadIssueCount + unreadPrCount;
+    document.title = totalUnread > 0 ? `(${totalUnread}) Homelab Dashboard` : "Homelab Dashboard";
+  }, [unreadIssueCount, unreadPrCount]);
+
   const pinnedProxies = useMemo(() => proxies.filter((p) => p.pinned), [proxies]);
   const primaryNode = pveNodes[0];
   const securityP0Open = useMemo(
@@ -786,6 +905,34 @@ export function App() {
                 Read-only
               </span>
             )}
+            <button
+              type="button"
+              onClick={handleToggleLivePoll}
+              aria-pressed={livePollEnabled}
+              aria-label="Toggle 1-minute auto-refresh"
+              title={
+                livePollEnabled
+                  ? `Auto-refreshing feeds every 60s while tab is visible${
+                      lastAutoSyncedAt
+                        ? ` (last synced ${new Date(lastAutoSyncedAt).toLocaleTimeString()})`
+                        : ""
+                    }`
+                  : "Auto-refresh paused (click to poll every 60s)"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                livePollEnabled
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15"
+                  : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  livePollEnabled ? "bg-emerald-400" : "bg-slate-500"
+                }`}
+                aria-hidden="true"
+              />
+              {livePollEnabled ? "Auto 1m" : "Auto off"}
+            </button>
             <button
               type="button"
               onClick={handleRefreshAll}
@@ -1060,7 +1207,7 @@ export function App() {
             onRefresh={async () => {
               setRefreshing(true);
               await Promise.all([
-                loadTrackedRepos(),
+                loadTrackedRepos(true),
                 loadIssues(),
                 fetchIssueLabels(activeRepoParam).then(setLabels).catch(() => {}),
               ]);

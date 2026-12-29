@@ -261,8 +261,9 @@ export async function markAllIssuesRead(
   return res.json();
 }
 
-export async function fetchTrackedIssueRepos(): Promise<TrackedRepoListResponse> {
-  const res = await apiFetch("/api/issues/repos");
+export async function fetchTrackedIssueRepos(refresh = false): Promise<TrackedRepoListResponse> {
+  const url = refresh ? "/api/issues/repos?refresh=true" : "/api/issues/repos";
+  const res = await apiFetch(url);
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

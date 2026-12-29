@@ -199,3 +199,88 @@ def test_issues_read_state_blocked_in_read_only_mode(tmp_path: Path) -> None:
         assert r1.status_code == 403
         r2 = client.post("/api/issues/mark-all-read", json={})
         assert r2.status_code == 403
+
+
+def test_issues_repos_cache_fresh_unread_and_invalidation(tmp_path: Path) -> None:
+    calls: list[tuple[str, str]] = []
+    raw_issues = [
+        {
+            "number": 1,
+            "title": "Cached repo issue",
+            "body": "",
+            "state": "open",
+            "html_url": "https://github.com/owner/ops/issues/1",
+            "labels": [],
+            "comments": 0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+        }
+    ]
+
+    async def gh_handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.method == "GET" and request.url.path == "/repos/owner/ops":
+            return httpx.Response(
+                200, json={"full_name": "owner/ops", "private": True, "open_issues_count": 1}
+            )
+        if request.method == "GET" and request.url.path == "/repos/owner/ops/issues":
+            return httpx.Response(200, json=raw_issues)
+        if request.method == "POST" and request.url.path == "/repos/owner/ops/issues":
+            return httpx.Response(
+                201,
+                json={
+                    "number": 2,
+                    "title": "New issue",
+                    "body": "",
+                    "state": "open",
+                    "html_url": "https://github.com/owner/ops/issues/2",
+                    "labels": [],
+                    "comments": 0,
+                    "created_at": "2026-01-03T00:00:00Z",
+                    "updated_at": "2026-01-03T00:00:00Z",
+                },
+            )
+        return httpx.Response(404)
+
+    settings = Settings(
+        github_token="tok",
+        github_issues_repo="owner/ops",
+        github_issues_repos=("owner/ops",),
+        data_dir=tmp_path,
+        static_dir=tmp_path / "missing-static",
+    )
+    app = create_app(
+        settings=settings,
+        github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(gh_handler)),
+    )
+
+    with TestClient(app) as client:
+        # First call populates cache
+        r1 = client.get("/api/issues/repos")
+        assert r1.status_code == 200
+        assert r1.json()["items"][0]["unread_count"] == 1
+        assert len(calls) == 2
+
+        # Marking all read + calling cached GET /api/issues/repos must reflect 0 unread
+        # without making additional GitHub API calls
+        mark_resp = client.post(
+            "/api/issues/mark-all-read", json={"up_to": "2026-01-02T00:00:00Z"}
+        )
+        assert mark_resp.status_code == 200
+        r2 = client.get("/api/issues/repos")
+        assert r2.status_code == 200
+        assert r2.json()["items"][0]["unread_count"] == 0
+        assert len(calls) == 2
+
+        # Explicit refresh=true bypasses cache
+        r3 = client.get("/api/issues/repos?refresh=true")
+        assert r3.status_code == 200
+        assert len(calls) == 4
+
+        # Creating an issue invalidates cached repo summary
+        created = client.post("/api/issues", json={"title": "New issue", "body": ""})
+        assert created.status_code == 201
+        calls_after_create = len(calls)
+        r4 = client.get("/api/issues/repos")
+        assert r4.status_code == 200
+        assert len(calls) == calls_after_create + 2
