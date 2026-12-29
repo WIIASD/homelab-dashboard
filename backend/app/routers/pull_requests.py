@@ -5,12 +5,17 @@ import time
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 
+from app.db import MetadataStore
 from app.models import (
+    IssueReadStateRequest,
+    MarkAllReadRequest,
     PullRequestDetailResponse,
     PullRequestItem,
     PullRequestListResponse,
+    PullRequestMarkAllReadResponse,
+    PullRequestReadStateResponse,
     PullRequestRepoSummary,
     TrackedIssueRepo,
 )
@@ -66,6 +71,28 @@ def _matches_query(pr: PullRequestItem, needle: str) -> bool:
         ]
     ).lower()
     return needle in haystack
+
+
+def _annotate_pr_list(
+    store: MetadataStore, response: PullRequestListResponse
+) -> PullRequestListResponse:
+    annotated_items = store.annotate_pull_requests(response.items)
+    unread_by_slug: dict[str, int] = {}
+    for pr in annotated_items:
+        if pr.unread:
+            unread_by_slug[pr.repo_slug] = unread_by_slug.get(pr.repo_slug, 0) + 1
+    updated_repos = [
+        summary.model_copy(update={"unread_count": unread_by_slug.get(summary.slug, 0)})
+        for summary in response.repos
+    ]
+    total_unread = sum(1 for pr in annotated_items if pr.unread)
+    return response.model_copy(
+        update={
+            "items": annotated_items,
+            "repos": updated_repos,
+            "unread_count": total_unread,
+        }
+    )
 
 
 @router.get("", response_model=PullRequestListResponse)
@@ -202,12 +229,55 @@ async def list_pull_requests(
         )
         cache[cache_key] = (time.monotonic() + _PR_CACHE_TTL_SECONDS, base_response)
 
+    annotated_response = _annotate_pr_list(request.app.state.metadata_store, base_response)
     needle = (q or "").strip().lower()
     if not needle:
-        return base_response
+        return annotated_response
 
-    filtered_items = [pr for pr in base_response.items if _matches_query(pr, needle)]
-    return base_response.model_copy(update={"items": filtered_items})
+    filtered_items = [pr for pr in annotated_response.items if _matches_query(pr, needle)]
+    return annotated_response.model_copy(
+        update={
+            "items": filtered_items,
+            "unread_count": sum(1 for pr in filtered_items if pr.unread),
+        }
+    )
+
+
+@router.post("/mark-all-read", response_model=PullRequestMarkAllReadResponse)
+async def mark_all_pull_requests_read(
+    request: Request,
+    payload: MarkAllReadRequest | None = Body(default=None),
+    repo: str | None = Query(default=None),
+) -> PullRequestMarkAllReadResponse:
+    settings = request.app.state.settings
+    all_repos = _resolve_repos(request)
+    if not settings.github_token or not all_repos:
+        raise HTTPException(
+            status_code=503, detail="GitHub integration is not configured"
+        )
+
+    targets: list[str]
+    if repo and repo.strip() and repo.strip().lower() != "all":
+        ref = repo.strip()
+        matched = next(
+            (
+                entry
+                for entry in all_repos
+                if entry.slug.lower() == ref.lower() or entry.full_name.lower() == ref.lower()
+            ),
+            None,
+        )
+        if matched is None:
+            raise HTTPException(status_code=404, detail=f"Tracked repository '{ref}' not found")
+        targets = [matched.full_name]
+    else:
+        targets = [entry.full_name for entry in all_repos]
+
+    up_to = payload.up_to if payload is not None else None
+    read_all_before = request.app.state.metadata_store.mark_pr_repos_all_read(
+        targets, up_to=up_to
+    )
+    return PullRequestMarkAllReadResponse(repos=targets, read_all_before=read_all_before)
 
 
 @router.get("/{repo_slug}/{number}", response_model=PullRequestDetailResponse)
@@ -235,7 +305,7 @@ async def get_pull_request_detail(
         )
 
     try:
-        return await github_client.get_pull_request_detail(
+        detail = await github_client.get_pull_request_detail(
             number,
             repo=matched.full_name,
             repo_slug=matched.slug,
@@ -243,3 +313,54 @@ async def get_pull_request_detail(
         )
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    annotated_item = request.app.state.metadata_store.annotate_pull_request(detail.item)
+    return detail.model_copy(update={"item": annotated_item})
+
+
+@router.post("/{repo_slug}/{number}/read", response_model=PullRequestReadStateResponse)
+async def set_pull_request_read_state(
+    repo_slug: str,
+    number: int,
+    request: Request,
+    payload: IssueReadStateRequest | None = Body(default=None),
+) -> PullRequestReadStateResponse:
+    settings = request.app.state.settings
+    all_repos = _resolve_repos(request)
+
+    if not settings.github_token or not all_repos:
+        raise HTTPException(
+            status_code=503, detail="GitHub integration is not configured"
+        )
+
+    matched = next(
+        (entry for entry in all_repos if entry.slug.lower() == repo_slug.strip().lower()),
+        None,
+    )
+    if matched is None:
+        raise HTTPException(
+            status_code=404, detail=f"Tracked repository '{repo_slug}' not found"
+        )
+
+    effective = payload if payload is not None else IssueReadStateRequest()
+    store = request.app.state.metadata_store
+    if effective.unread:
+        last_read_at = store.mark_pr_unread(matched.full_name, number)
+        return PullRequestReadStateResponse(
+            repo=matched.full_name,
+            repo_slug=matched.slug,
+            number=number,
+            unread=True,
+            last_read_at=last_read_at,
+        )
+
+    last_read_at = store.mark_pr_read(
+        matched.full_name, number, seen_updated_at=effective.seen_updated_at
+    )
+    return PullRequestReadStateResponse(
+        repo=matched.full_name,
+        repo_slug=matched.slug,
+        number=number,
+        unread=False,
+        last_read_at=last_read_at,
+    )

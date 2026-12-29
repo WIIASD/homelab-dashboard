@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CheckCheck,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -14,13 +15,20 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   Lock,
+  Mail,
+  MailOpen,
   MessageSquare,
   RefreshCw,
   Search,
   ShieldCheck,
+  X,
   XCircle,
 } from "lucide-react";
-import { fetchPullRequestDetail } from "../api";
+import {
+  fetchPullRequestDetail,
+  markAllPullRequestsRead,
+  setPullRequestReadState,
+} from "../api";
 import type {
   PullRequestChecksSummary,
   PullRequestDetailResponse,
@@ -46,6 +54,13 @@ interface PullRequestsPageProps {
   onPrQueryChange: (q: string) => void;
   onSelectRepo: (slug: string | null) => void;
   onSelectPr: (repoSlug: string | null, number: number | null) => void;
+  onPrReadStateChange?: (
+    repoSlug: string,
+    prNumber: number,
+    unread: boolean,
+    lastReadAt: string | null,
+  ) => void;
+  onPrsMarkedAllRead?: (repoSlug: string | null, readAllBefore: string) => void;
   onRefresh: () => void;
 }
 
@@ -203,30 +218,76 @@ export function PullRequestsPage({
   onPrQueryChange,
   onSelectRepo,
   onSelectPr,
+  onPrReadStateChange,
+  onPrsMarkedAllRead,
   onRefresh,
 }: PullRequestsPageProps) {
   const [draftFilter, setDraftFilter] = useState<DraftFilter>("all");
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [detail, setDetail] = useState<PullRequestDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("conversation");
+  const [detailPreviousLastReadAt, setDetailPreviousLastReadAt] = useState<string | null>(null);
+  const [detailWasUnread, setDetailWasUnread] = useState(false);
+  const [readBusyKeys, setReadBusyKeys] = useState<Set<string>>(() => new Set());
+  const [markAllBusy, setMarkAllBusy] = useState(false);
 
   const isDetailView = Boolean(selectedPrRepoSlug && selectedPrNumber !== null);
+
+  useEffect(() => {
+    setUnreadOnly(false);
+  }, [selectedRepoSlug, stateFilter]);
 
   useEffect(() => {
     if (!selectedPrRepoSlug || selectedPrNumber === null) {
       setDetail(null);
       setDetailError(null);
       setDetailTab("conversation");
+      setDetailPreviousLastReadAt(null);
+      setDetailWasUnread(false);
       return;
     }
     let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
     setDetailTab("conversation");
+    setDetailPreviousLastReadAt(null);
+    setDetailWasUnread(false);
     fetchPullRequestDetail(selectedPrRepoSlug, selectedPrNumber)
       .then((res) => {
-        if (!cancelled) setDetail(res);
+        if (cancelled) return;
+        setDetail(res);
+        setDetailPreviousLastReadAt(res.item.last_read_at ?? null);
+        setDetailWasUnread(Boolean(res.item.unread));
+        if (res.item.unread === true) {
+          setPullRequestReadState(res.item.repo_slug, res.item.number, {
+            unread: false,
+            seen_updated_at: res.item.updated_at,
+          })
+            .then((saved) => {
+              if (cancelled) return;
+              setDetail((prev) =>
+                prev &&
+                prev.item.repo_slug === res.item.repo_slug &&
+                prev.item.number === res.item.number
+                  ? {
+                      ...prev,
+                      item: { ...prev.item, unread: false, last_read_at: saved.last_read_at },
+                    }
+                  : prev,
+              );
+              onPrReadStateChange?.(
+                res.item.repo_slug,
+                res.item.number,
+                false,
+                saved.last_read_at ?? null,
+              );
+            })
+            .catch(() => {
+              // Ignore read-state persistence failures (e.g. read-only mode)
+            });
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -240,7 +301,112 @@ export function PullRequestsPage({
     return () => {
       cancelled = true;
     };
+    // onPrReadStateChange intentionally omitted to avoid re-fetching detail on parent render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPrRepoSlug, selectedPrNumber]);
+
+  const handleTogglePrRead = async (
+    repoSlug: string,
+    prNumber: number,
+    nextUnread: boolean,
+    seenUpdatedAt?: string | null,
+  ) => {
+    const busyKey = `${repoSlug}#${prNumber}`;
+    setReadBusyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(busyKey);
+      return next;
+    });
+    try {
+      const saved = await setPullRequestReadState(repoSlug, prNumber, {
+        unread: nextUnread,
+        seen_updated_at: seenUpdatedAt ?? null,
+      });
+      setDetail((prev) =>
+        prev && prev.item.repo_slug === repoSlug && prev.item.number === prNumber
+          ? {
+              ...prev,
+              item: {
+                ...prev.item,
+                unread: saved.unread,
+                last_read_at: saved.last_read_at,
+              },
+            }
+          : prev,
+      );
+      onPrReadStateChange?.(repoSlug, prNumber, saved.unread, saved.last_read_at ?? null);
+    } catch {
+      // Ignore read-state persistence failures (e.g. read-only mode)
+    } finally {
+      setReadBusyKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(busyKey);
+        return next;
+      });
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (markAllBusy || !data) return;
+    setMarkAllBusy(true);
+    try {
+      let latestUpdatedAt: string | null = null;
+      let latestMs = -1;
+      for (const pr of data.items) {
+        const ms = Date.parse(pr.updated_at);
+        if (!Number.isNaN(ms) && ms > latestMs) {
+          latestMs = ms;
+          latestUpdatedAt = pr.updated_at;
+        }
+      }
+      const saved = await markAllPullRequestsRead({
+        repo: selectedRepoSlug,
+        up_to: latestUpdatedAt,
+      });
+      onPrsMarkedAllRead?.(selectedRepoSlug, saved.read_all_before);
+    } catch {
+      // Ignore read-state persistence failures (e.g. read-only mode)
+    } finally {
+      setMarkAllBusy(false);
+    }
+  };
+
+  const newActivity = useMemo(() => {
+    const newReviewIds = new Set<number>();
+    const newCommentIds = new Set<number>();
+    const newReviewCommentIds = new Set<number>();
+    let dividerTarget: { kind: "review" | "comment" | "review_comment"; id: number } | null = null;
+    if (!detailWasUnread || !detailPreviousLastReadAt || !detail) {
+      return { newReviewIds, newCommentIds, newReviewCommentIds, dividerTarget };
+    }
+    const prevMs = Date.parse(detailPreviousLastReadAt);
+    if (Number.isNaN(prevMs)) {
+      return { newReviewIds, newCommentIds, newReviewCommentIds, dividerTarget };
+    }
+    for (const rv of detail.reviews) {
+      const ms = Date.parse(rv.submitted_at);
+      if (!Number.isNaN(ms) && ms > prevMs) newReviewIds.add(rv.id);
+    }
+    for (const c of detail.comments) {
+      const ms = Date.parse(c.created_at);
+      if (!Number.isNaN(ms) && ms > prevMs) newCommentIds.add(c.id);
+    }
+    for (const rc of detail.review_comments) {
+      const ms = Date.parse(rc.created_at);
+      if (!Number.isNaN(ms) && ms > prevMs) newReviewCommentIds.add(rc.id);
+    }
+    const firstComment = detail.comments.find((c) => newCommentIds.has(c.id));
+    const firstReview = detail.reviews.find((rv) => newReviewIds.has(rv.id));
+    const firstReviewComment = detail.review_comments.find((rc) => newReviewCommentIds.has(rc.id));
+    if (firstComment) {
+      dividerTarget = { kind: "comment", id: firstComment.id };
+    } else if (firstReview) {
+      dividerTarget = { kind: "review", id: firstReview.id };
+    } else if (firstReviewComment) {
+      dividerTarget = { kind: "review_comment", id: firstReviewComment.id };
+    }
+    return { newReviewIds, newCommentIds, newReviewCommentIds, dividerTarget };
+  }, [detailWasUnread, detailPreviousLastReadAt, detail]);
 
   useEffect(() => {
     if (!detail || !highlightedCommentId) return;
@@ -250,14 +416,21 @@ export function PullRequestsPage({
     }
   }, [detail, highlightedCommentId]);
 
-  const repoCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    if (!data) return map;
+  const { repoCounts, repoUnreadCounts } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const unreads = new Map<string, number>();
+    if (!data) return { repoCounts: counts, repoUnreadCounts: unreads };
     for (const r of data.repos) {
-      map.set(r.slug, r.pr_count);
+      counts.set(r.slug, r.pr_count);
+      unreads.set(r.slug, r.unread_count ?? 0);
     }
-    return map;
+    return { repoCounts: counts, repoUnreadCounts: unreads };
   }, [data]);
+
+  const unreadInListCount = useMemo(
+    () => (data ? data.items.filter((pr) => Boolean(pr.unread)).length : 0),
+    [data],
+  );
 
   const repoPills = useMemo(() => {
     if (trackedRepos.length > 0) {
@@ -266,6 +439,7 @@ export function PullRequestsPage({
         label: r.label,
         isPrivate: r.is_private,
         count: repoCounts.get(r.slug),
+        unreadCount: repoUnreadCounts.get(r.slug) ?? 0,
       }));
     }
     return (data?.repos ?? []).map((r) => ({
@@ -273,13 +447,15 @@ export function PullRequestsPage({
       label: r.label,
       isPrivate: null as boolean | null,
       count: r.pr_count,
+      unreadCount: r.unread_count ?? 0,
     }));
-  }, [trackedRepos, data, repoCounts]);
+  }, [trackedRepos, data, repoCounts, repoUnreadCounts]);
 
   const filteredItems = useMemo(() => {
     if (!data) return [];
     const needle = prQuery.trim().toLowerCase();
     return data.items.filter((pr) => {
+      if (unreadOnly && !pr.unread) return false;
       if (draftFilter === "draft" && !pr.draft) return false;
       if (draftFilter === "ready" && pr.draft) return false;
       if (!needle) return true;
@@ -297,7 +473,7 @@ export function PullRequestsPage({
         .toLowerCase();
       return hay.includes(needle);
     });
-  }, [data, draftFilter, prQuery]);
+  }, [data, draftFilter, unreadOnly, prQuery]);
 
   if (isDetailView) {
     const pr = detail?.item;
@@ -320,7 +496,34 @@ export function PullRequestsPage({
             Back to Pull Requests
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {pr && (
+              <button
+                type="button"
+                disabled={readBusyKeys.has(`${pr.repo_slug}#${pr.number}`)}
+                onClick={() =>
+                  handleTogglePrRead(pr.repo_slug, pr.number, !pr.unread, pr.updated_at)
+                }
+                aria-label={
+                  pr.unread
+                    ? `Mark PR #${pr.number} as read`
+                    : `Mark PR #${pr.number} as unread`
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                {pr.unread ? (
+                  <>
+                    <MailOpen className="h-3.5 w-3.5 text-sky-300" />
+                    Mark read
+                  </>
+                ) : (
+                  <>
+                    <Mail className="h-3.5 w-3.5 text-slate-400" />
+                    Mark unread
+                  </>
+                )}
+              </button>
+            )}
             <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-400">
               Read-only
             </span>
@@ -562,39 +765,62 @@ export function PullRequestsPage({
                     </h3>
                     {detail.reviews.map((rv) => {
                       const badge = reviewBadgeStyle(rv.state);
+                      const isNew = newActivity.newReviewIds.has(rv.id);
+                      const showDivider =
+                        newActivity.dividerTarget?.kind === "review" &&
+                        newActivity.dividerTarget.id === rv.id;
                       return (
-                        <article
-                          key={rv.id}
-                          className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-200">{rv.author}</span>
-                              <span
-                                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
-                              >
-                                {badge.label}
+                        <div key={rv.id} className="space-y-2">
+                          {showDivider && (
+                            <div
+                              role="separator"
+                              aria-label="New since last visit"
+                              className="flex items-center gap-3 py-1"
+                            >
+                              <span className="h-px flex-1 bg-sky-500/40" />
+                              <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                New since last visit
                               </span>
-                              <span className="text-slate-500">{formatDate(rv.submitted_at)}</span>
-                            </div>
-                            {rv.html_url && (
-                              <a
-                                href={rv.html_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-slate-500 hover:text-indigo-300"
-                                aria-label="Open review on GitHub"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                          </div>
-                          {rv.body.trim() && (
-                            <div className="p-4">
-                              <MarkdownView content={rv.body} />
+                              <span className="h-px flex-1 bg-sky-500/40" />
                             </div>
                           )}
-                        </article>
+                          <article className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-slate-200">{rv.author}</span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                {isNew && (
+                                  <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+                                    New
+                                  </span>
+                                )}
+                                <span className="text-slate-500">
+                                  {formatDate(rv.submitted_at)}
+                                </span>
+                              </div>
+                              {rv.html_url && (
+                                <a
+                                  href={rv.html_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-slate-500 hover:text-indigo-300"
+                                  aria-label="Open review on GitHub"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                            </div>
+                            {rv.body.trim() && (
+                              <div className="p-4">
+                                <MarkdownView content={rv.body} />
+                              </div>
+                            )}
+                          </article>
+                        </div>
                       );
                     })}
                   </section>
@@ -608,42 +834,65 @@ export function PullRequestsPage({
                     </h3>
                     {detail.comments.map((comment) => {
                       const isHighlighted = highlightedCommentId === comment.id;
+                      const isNew = newActivity.newCommentIds.has(comment.id);
+                      const showDivider =
+                        newActivity.dividerTarget?.kind === "comment" &&
+                        newActivity.dividerTarget.id === comment.id;
                       return (
-                        <article
-                          key={comment.id}
-                          id={`comment-${comment.id}`}
-                          className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
-                            isHighlighted
-                              ? "border-indigo-500/70 bg-indigo-950/25 ring-1 ring-indigo-500/40"
-                              : "border-slate-800 bg-slate-900/65"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
-                            <span>
-                              <span className="font-semibold text-slate-200">
-                                {comment.author}
-                              </span>{" "}
-                              <a
-                                href={`#comment-${comment.id}`}
-                                className="ml-1 text-slate-500 hover:text-indigo-300 hover:underline"
-                              >
-                                {formatDate(comment.created_at)}
-                              </a>
-                            </span>
-                            <a
-                              href={comment.html_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-slate-500 hover:text-indigo-300"
-                              aria-label="Open comment on GitHub"
+                        <div key={comment.id} className="space-y-2">
+                          {showDivider && (
+                            <div
+                              role="separator"
+                              aria-label="New since last visit"
+                              className="flex items-center gap-3 py-1"
                             >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          </div>
-                          <div className="p-4">
-                            <MarkdownView content={comment.body} />
-                          </div>
-                        </article>
+                              <span className="h-px flex-1 bg-sky-500/40" />
+                              <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                New since last visit
+                              </span>
+                              <span className="h-px flex-1 bg-sky-500/40" />
+                            </div>
+                          )}
+                          <article
+                            id={`comment-${comment.id}`}
+                            className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
+                              isHighlighted
+                                ? "border-indigo-500/70 bg-indigo-950/25 ring-1 ring-indigo-500/40"
+                                : "border-slate-800 bg-slate-900/65"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                              <span className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-slate-200">
+                                  {comment.author}
+                                </span>
+                                {isNew && (
+                                  <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+                                    New
+                                  </span>
+                                )}
+                                <a
+                                  href={`#comment-${comment.id}`}
+                                  className="text-slate-500 hover:text-indigo-300 hover:underline"
+                                >
+                                  {formatDate(comment.created_at)}
+                                </a>
+                              </span>
+                              <a
+                                href={comment.html_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-slate-500 hover:text-indigo-300"
+                                aria-label="Open comment on GitHub"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            </div>
+                            <div className="p-4">
+                              <MarkdownView content={comment.body} />
+                            </div>
+                          </article>
+                        </div>
                       );
                     })}
                   </section>
@@ -655,37 +904,62 @@ export function PullRequestsPage({
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                       Inline Review Comments ({detail.review_comments.length})
                     </h3>
-                    {detail.review_comments.map((rc) => (
-                      <article
-                        key={rc.id}
-                        className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-slate-200">{rc.author}</span>
-                            <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
-                              {rc.path}
-                              {rc.line ? `:${rc.line}` : ""}
-                            </span>
-                            <span className="text-slate-500">{formatDate(rc.created_at)}</span>
-                          </div>
-                          {rc.html_url && (
-                            <a
-                              href={rc.html_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-slate-500 hover:text-indigo-300"
-                              aria-label="Open inline comment on GitHub"
+                    {detail.review_comments.map((rc) => {
+                      const isNew = newActivity.newReviewCommentIds.has(rc.id);
+                      const showDivider =
+                        newActivity.dividerTarget?.kind === "review_comment" &&
+                        newActivity.dividerTarget.id === rc.id;
+                      return (
+                        <div key={rc.id} className="space-y-2">
+                          {showDivider && (
+                            <div
+                              role="separator"
+                              aria-label="New since last visit"
+                              className="flex items-center gap-3 py-1"
                             >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
+                              <span className="h-px flex-1 bg-sky-500/40" />
+                              <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                New since last visit
+                              </span>
+                              <span className="h-px flex-1 bg-sky-500/40" />
+                            </div>
                           )}
+                          <article className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/65">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-400">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-slate-200">{rc.author}</span>
+                                <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
+                                  {rc.path}
+                                  {rc.line ? `:${rc.line}` : ""}
+                                </span>
+                                {isNew && (
+                                  <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+                                    New
+                                  </span>
+                                )}
+                                <span className="text-slate-500">
+                                  {formatDate(rc.created_at)}
+                                </span>
+                              </div>
+                              {rc.html_url && (
+                                <a
+                                  href={rc.html_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-slate-500 hover:text-indigo-300"
+                                  aria-label="Open inline comment on GitHub"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                            </div>
+                            <div className="p-4">
+                              <MarkdownView content={rc.body} />
+                            </div>
+                          </article>
                         </div>
-                        <div className="p-4">
-                          <MarkdownView content={rc.body} />
-                        </div>
-                      </article>
-                    ))}
+                      );
+                    })}
                   </section>
                 )}
               </div>
@@ -812,6 +1086,17 @@ export function PullRequestsPage({
                 {data.items.length}
               </span>
             )}
+            {!selectedRepoSlug &&
+              data &&
+              (data.unread_count ?? unreadInListCount) > 0 && (
+                <span
+                  title={`${data.unread_count ?? unreadInListCount} unread`}
+                  className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+                  {data.unread_count ?? unreadInListCount}
+                </span>
+              )}
           </button>
 
           {repoPills.map((repo) => {
@@ -834,6 +1119,15 @@ export function PullRequestsPage({
                 {repo.count !== undefined && (
                   <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                     {repo.count}
+                  </span>
+                )}
+                {repo.unreadCount > 0 && (
+                  <span
+                    title={`${repo.unreadCount} unread`}
+                    className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+                    {repo.unreadCount}
                   </span>
                 )}
               </button>
@@ -890,18 +1184,49 @@ export function PullRequestsPage({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition ${
+              unreadOnly
+                ? "border-sky-500/50 bg-sky-500/20 text-sky-100"
+                : "border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                unreadOnly || unreadInListCount > 0 ? "bg-sky-400" : "bg-slate-600"
+              }`}
+              aria-hidden="true"
+            />
+            {unreadInListCount > 0 ? `Unread (${unreadInListCount})` : "Unread"}
+          </button>
         </div>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-          <input
-            type="search"
-            aria-label="Search pull requests"
-            value={prQuery}
-            onChange={(e) => onPrQueryChange(e.target.value)}
-            placeholder="Filter PRs, branch, repo..."
-            className="w-60 rounded-xl border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          {unreadInListCount > 0 && (
+            <button
+              type="button"
+              disabled={markAllBusy}
+              onClick={handleMarkAllRead}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-sky-200 disabled:opacity-50"
+            >
+              <CheckCheck className="h-3.5 w-3.5 text-sky-400" />
+              Mark all read
+            </button>
+          )}
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="search"
+              aria-label="Search pull requests"
+              value={prQuery}
+              onChange={(e) => onPrQueryChange(e.target.value)}
+              placeholder="Filter PRs, branch, repo..."
+              className="w-60 rounded-xl border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
@@ -939,17 +1264,35 @@ export function PullRequestsPage({
           Configure GitHub integration (<code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-indigo-200">GITHUB_TOKEN</code> and tracked repositories) to view pull requests here.
         </div>
       ) : filteredItems.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
-          No {stateFilter === "all" ? "" : `${stateFilter} `}pull requests match the current filters.
+        <div className="space-y-2.5 rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
+          <p>
+            {unreadOnly
+              ? `No unread ${stateFilter === "all" ? "" : `${stateFilter} `}pull requests.`
+              : `No ${stateFilter === "all" ? "" : `${stateFilter} `}pull requests match the current filters.`}
+          </p>
+          {unreadOnly && (
+            <button
+              type="button"
+              onClick={() => setUnreadOnly(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+              Clear unread filter
+            </button>
+          )}
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75 divide-y divide-slate-800/80">
           {filteredItems.map((pr) => {
             const checkBadge = checksBadge(pr.checks);
+            const isUnread = Boolean(pr.unread);
+            const isReadBusy = readBusyKeys.has(`${pr.repo_slug}#${pr.number}`);
             return (
               <div
                 key={`${pr.repo_slug}-${pr.number}`}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-800/45"
+                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-800/45 ${
+                  isUnread ? "bg-sky-500/[0.04]" : ""
+                }`}
               >
                 <button
                   type="button"
@@ -957,8 +1300,21 @@ export function PullRequestsPage({
                   className="min-w-0 flex-1 space-y-1.5 text-left"
                 >
                   <div className="flex flex-wrap items-center gap-2">
+                    {isUnread && (
+                      <span
+                        aria-label="Unread pull request"
+                        title="Unread"
+                        className="h-2 w-2 shrink-0 rounded-full bg-sky-400"
+                      />
+                    )}
                     <PrStatusIcon pr={pr} />
-                    <span className="text-sm font-medium text-slate-100 hover:text-indigo-200">
+                    <span
+                      className={`text-sm hover:text-indigo-200 ${
+                        isUnread
+                          ? "font-semibold text-slate-50"
+                          : "font-medium text-slate-300"
+                      }`}
+                    >
                       {pr.title}
                     </span>
                     <span className="font-mono text-xs text-slate-500">#{pr.number}</span>
@@ -1016,6 +1372,26 @@ export function PullRequestsPage({
                       {pr.comments + pr.review_comments}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    disabled={isReadBusy}
+                    onClick={() =>
+                      handleTogglePrRead(pr.repo_slug, pr.number, !isUnread, pr.updated_at)
+                    }
+                    aria-label={
+                      isUnread
+                        ? `Mark PR #${pr.number} as read`
+                        : `Mark PR #${pr.number} as unread`
+                    }
+                    title={isUnread ? "Mark as read" : "Mark as unread"}
+                    className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 transition hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-40"
+                  >
+                    {isUnread ? (
+                      <MailOpen className="h-3.5 w-3.5 text-sky-400" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                   <a
                     href={pr.html_url}
                     target="_blank"

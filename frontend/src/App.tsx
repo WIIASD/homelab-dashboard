@@ -172,6 +172,7 @@ export function App() {
   const [prState, setPrState] = useState<"open" | "closed" | "all">("open");
   const [prQuery, setPrQuery] = useState("");
   const [openPrCount, setOpenPrCount] = useState(0);
+  const [unreadPrCount, setUnreadPrCount] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [issueState, setIssueState] = useState<"open" | "closed">("open");
@@ -391,6 +392,9 @@ export function App() {
         setPrsError(null);
         if (prState === "open" && !route.prRepoSlug) {
           setOpenPrCount(data.open_total);
+          setUnreadPrCount(
+            data.unread_count ?? data.items.filter((pr) => pr.unread).length,
+          );
         }
       } catch (err) {
         setPrsError(err instanceof Error ? err.message : "Failed to load pull requests");
@@ -605,6 +609,92 @@ export function App() {
     [activeRepo, loadTrackedRepos],
   );
 
+  const handlePrReadStateChange = useCallback(
+    (repoSlug: string, prNumber: number, unread: boolean, lastReadAt: string | null) => {
+      const target = prsData?.items.find(
+        (pr) => pr.repo_slug === repoSlug && pr.number === prNumber,
+      );
+      const openDelta =
+        target && target.state === "open" && Boolean(target.unread) !== unread
+          ? unread
+            ? 1
+            : -1
+          : 0;
+      setPrsData((prev) => {
+        if (!prev) return prev;
+        const nextItems = prev.items.map((pr) =>
+          pr.repo_slug === repoSlug && pr.number === prNumber
+            ? { ...pr, unread, last_read_at: lastReadAt }
+            : pr,
+        );
+        const unreadBySlug = new Map<string, number>();
+        let totalUnread = 0;
+        for (const pr of nextItems) {
+          if (pr.unread) {
+            totalUnread += 1;
+            unreadBySlug.set(pr.repo_slug, (unreadBySlug.get(pr.repo_slug) ?? 0) + 1);
+          }
+        }
+        return {
+          ...prev,
+          items: nextItems,
+          repos: prev.repos.map((r) => ({
+            ...r,
+            unread_count: unreadBySlug.get(r.slug) ?? 0,
+          })),
+          unread_count: totalUnread,
+        };
+      });
+      if (openDelta !== 0) {
+        setUnreadPrCount((prev) => Math.max(0, prev + openDelta));
+      }
+    },
+    [prsData],
+  );
+
+  const handlePrsMarkedAllRead = useCallback(
+    (repoSlug: string | null, readAllBefore: string) => {
+      const clearedOpenCount =
+        repoSlug === null
+          ? null
+          : (prsData?.items.filter(
+              (pr) => pr.repo_slug === repoSlug && pr.state === "open" && pr.unread,
+            ).length ?? 0);
+      setPrsData((prev) => {
+        if (!prev) return prev;
+        const nextItems = prev.items.map((pr) =>
+          repoSlug === null || pr.repo_slug === repoSlug
+            ? { ...pr, unread: false, last_read_at: readAllBefore }
+            : pr,
+        );
+        const unreadBySlug = new Map<string, number>();
+        let totalUnread = 0;
+        for (const pr of nextItems) {
+          if (pr.unread) {
+            totalUnread += 1;
+            unreadBySlug.set(pr.repo_slug, (unreadBySlug.get(pr.repo_slug) ?? 0) + 1);
+          }
+        }
+        return {
+          ...prev,
+          items: nextItems,
+          repos: prev.repos.map((r) => ({
+            ...r,
+            unread_count:
+              repoSlug === null || r.slug === repoSlug ? 0 : (unreadBySlug.get(r.slug) ?? 0),
+          })),
+          unread_count: totalUnread,
+        };
+      });
+      if (clearedOpenCount === null) {
+        setUnreadPrCount(0);
+      } else if (clearedOpenCount > 0) {
+        setUnreadPrCount((prev) => Math.max(0, prev - clearedOpenCount));
+      }
+    },
+    [prsData],
+  );
+
   const unreadIssueCount = useMemo(() => {
     if (trackedRepos.some((r) => r.unread_count !== undefined && r.unread_count !== null)) {
       return trackedRepos.reduce((acc, r) => acc + (r.unread_count ?? 0), 0);
@@ -793,6 +883,16 @@ export function App() {
             {openPrCount > 0 && (
               <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
                 {openPrCount}
+              </span>
+            )}
+            {unreadPrCount > 0 && (
+              <span
+                title={`${unreadPrCount} unread open pull requests`}
+                aria-label={`${unreadPrCount} unread pull requests`}
+                className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+                {unreadPrCount}
               </span>
             )}
           </button>
@@ -1081,6 +1181,8 @@ export function App() {
             onPrQueryChange={setPrQuery}
             onSelectRepo={handleSelectPrRepo}
             onSelectPr={handleSelectPr}
+            onPrReadStateChange={handlePrReadStateChange}
+            onPrsMarkedAllRead={handlePrsMarkedAllRead}
             onRefresh={async () => {
               setRefreshing(true);
               await loadPullRequests(true);

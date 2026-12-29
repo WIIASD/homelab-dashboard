@@ -1014,6 +1014,8 @@ class PullRequestItem(BaseModel):
     updated_at: str
     merged_at: str | None = None
     closed_at: str | None = None
+    unread: bool = False
+    last_read_at: str | None = None
 
 
 class PullRequestRepoSummary(BaseModel):
@@ -1023,6 +1025,7 @@ class PullRequestRepoSummary(BaseModel):
     repo_url: str
     open_count: int = 0
     pr_count: int = 0
+    unread_count: int = 0
     error: str | None = None
 
 
@@ -1030,10 +1033,24 @@ class PullRequestListResponse(BaseModel):
     items: list[PullRequestItem] = Field(default_factory=list)
     repos: list[PullRequestRepoSummary] = Field(default_factory=list)
     open_total: int = 0
+    unread_count: int = 0
     configured: bool = False
     errors: list[str] = Field(default_factory=list)
     cached: bool = False
     fetched_at: str | None = None
+
+
+class PullRequestReadStateResponse(BaseModel):
+    repo: str
+    repo_slug: str
+    number: int
+    unread: bool
+    last_read_at: str | None = None
+
+
+class PullRequestMarkAllReadResponse(BaseModel):
+    repos: list[str]
+    read_all_before: str
 
 
 class PullRequestFile(BaseModel):
