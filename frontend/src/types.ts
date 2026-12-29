@@ -188,6 +188,7 @@ export interface TrackedIssueRepoStatus {
   is_private: boolean | null;
   open_count: number | null;
   unread_count?: number | null;
+  notifications_enabled?: boolean;
   error: string | null;
 }
 
@@ -956,6 +957,7 @@ export interface PullRequestRepoSummary {
   open_count: number;
   pr_count: number;
   unread_count?: number;
+  notifications_enabled?: boolean;
   error: string | null;
 }
 

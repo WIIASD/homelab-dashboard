@@ -284,3 +284,142 @@ def test_issues_repos_cache_fresh_unread_and_invalidation(tmp_path: Path) -> Non
         r4 = client.get("/api/issues/repos")
         assert r4.status_code == 200
         assert len(calls) == calls_after_create + 2
+
+
+def test_legacy_tracked_repos_migration_adds_notifications_enabled(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "dashboard.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE tracked_issue_repos (
+            slug TEXT PRIMARY KEY,
+            full_name TEXT NOT NULL UNIQUE,
+            label TEXT NOT NULL,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO tracked_issue_repos (slug, full_name, label, is_default, sort_order, created_at)
+        VALUES ('ops', 'owner/ops', 'ops', 1, 0, '2026-01-01T00:00:00Z')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = MetadataStore(db_path)
+    repos = store.list_tracked_repos()
+    assert len(repos) == 1
+    assert repos[0].slug == "ops"
+    assert repos[0].notifications_enabled is True
+
+    updated = store.update_tracked_repo_notifications("ops", False)
+    assert updated is not None
+    assert updated.notifications_enabled is False
+    assert store.get_tracked_repo("ops").notifications_enabled is False
+
+
+def test_repo_notifications_toggle_gates_issues_and_preserves_read_state(tmp_path: Path) -> None:
+    raw_issues = [
+        {
+            "number": 1,
+            "title": "Private task",
+            "body": "Body",
+            "state": "open",
+            "html_url": "https://github.com/owner/ops/issues/1",
+            "labels": [],
+            "comments": 0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+        }
+    ]
+
+    async def gh_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/owner/ops":
+            return httpx.Response(
+                200, json={"full_name": "owner/ops", "private": True, "open_issues_count": 1}
+            )
+        if request.url.path == "/repos/owner/ops/issues":
+            return httpx.Response(200, json=raw_issues)
+        if request.url.path == "/repos/owner/ops/issues/1":
+            return httpx.Response(200, json=raw_issues[0])
+        if request.url.path == "/repos/owner/ops/issues/1/comments":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    settings = Settings(
+        github_token="tok",
+        github_issues_repo="owner/ops",
+        github_issues_repos=("owner/ops",),
+        data_dir=tmp_path,
+        static_dir=tmp_path / "missing-static",
+    )
+    app = create_app(
+        settings=settings,
+        github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(gh_handler)),
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/api/issues/repos").json()["items"][0]["unread_count"] == 1
+        assert client.get("/api/issues").json()["unread_count"] == 1
+
+        # Mute notifications for ops
+        mute_resp = client.patch(
+            "/api/issues/repos/ops", json={"notifications_enabled": False}
+        )
+        assert mute_resp.status_code == 200
+        assert mute_resp.json()["notifications_enabled"] is False
+        assert mute_resp.json()["unread_count"] == 0
+
+        # Issues list & detail suppress unread while muted
+        issues_muted = client.get("/api/issues").json()
+        assert issues_muted["unread_count"] == 0
+        assert issues_muted["items"][0]["unread"] is False
+        assert client.get("/api/issues/1").json()["item"]["unread"] is False
+        assert client.get("/api/issues/repos").json()["items"][0]["unread_count"] == 0
+
+        # Re-enabling restores unread count from preserved SQLite state
+        unmute_resp = client.patch(
+            "/api/issues/repos/ops", json={"notifications_enabled": True}
+        )
+        assert unmute_resp.status_code == 200
+        assert unmute_resp.json()["notifications_enabled"] is True
+        assert unmute_resp.json()["unread_count"] == 1
+        assert client.get("/api/issues").json()["unread_count"] == 1
+
+        # Unknown slug -> 404, cross-origin -> 403
+        assert (
+            client.patch("/api/issues/repos/missing", json={"notifications_enabled": False})
+            .status_code
+            == 404
+        )
+        assert (
+            client.patch(
+                "/api/issues/repos/ops",
+                json={"notifications_enabled": False},
+                headers={"Origin": "https://evil.example"},
+            ).status_code
+            == 403
+        )
+
+    ro_app = create_app(
+        settings=Settings(
+            github_token="tok",
+            github_issues_repo="owner/ops",
+            github_issues_repos=("owner/ops",),
+            read_only=True,
+            data_dir=tmp_path / "ro",
+            static_dir=tmp_path / "missing-static",
+        )
+    )
+    with TestClient(ro_app) as ro_client:
+        assert (
+            ro_client.patch("/api/issues/repos/ops", json={"notifications_enabled": False})
+            .status_code
+            == 403
+        )

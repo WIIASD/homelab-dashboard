@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bell,
+  BellOff,
   CheckCheck,
   CheckCircle2,
   Clock,
@@ -61,6 +63,7 @@ interface PullRequestsPageProps {
     lastReadAt: string | null,
   ) => void;
   onPrsMarkedAllRead?: (repoSlug: string | null, readAllBefore: string) => void;
+  onToggleRepoNotifications?: (slug: string, enabled: boolean) => Promise<void> | void;
   onRefresh: () => void;
 }
 
@@ -220,10 +223,13 @@ export function PullRequestsPage({
   onSelectPr,
   onPrReadStateChange,
   onPrsMarkedAllRead,
+  onToggleRepoNotifications,
   onRefresh,
 }: PullRequestsPageProps) {
   const [draftFilter, setDraftFilter] = useState<DraftFilter>("all");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [notifPanelOpen, setNotifPanelOpen] = useState(false);
+  const [notifBusySlugs, setNotifBusySlugs] = useState<Set<string>>(() => new Set());
   const [detail, setDetail] = useState<PullRequestDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -432,6 +438,24 @@ export function PullRequestsPage({
     [data],
   );
 
+  const handleToggleNotif = async (slug: string, enabled: boolean) => {
+    if (!onToggleRepoNotifications) return;
+    setNotifBusySlugs((prev) => {
+      const next = new Set(prev);
+      next.add(slug);
+      return next;
+    });
+    try {
+      await onToggleRepoNotifications(slug, enabled);
+    } finally {
+      setNotifBusySlugs((prev) => {
+        const next = new Set(prev);
+        next.delete(slug);
+        return next;
+      });
+    }
+  };
+
   const repoPills = useMemo(() => {
     if (trackedRepos.length > 0) {
       return trackedRepos.map((r) => ({
@@ -440,6 +464,7 @@ export function PullRequestsPage({
         isPrivate: r.is_private,
         count: repoCounts.get(r.slug),
         unreadCount: repoUnreadCounts.get(r.slug) ?? 0,
+        notificationsEnabled: r.notifications_enabled !== false,
       }));
     }
     return (data?.repos ?? []).map((r) => ({
@@ -448,8 +473,14 @@ export function PullRequestsPage({
       isPrivate: null as boolean | null,
       count: r.pr_count,
       unreadCount: r.unread_count ?? 0,
+      notificationsEnabled: r.notifications_enabled !== false,
     }));
   }, [trackedRepos, data, repoCounts, repoUnreadCounts]);
+
+  const enabledNotifCount = useMemo(
+    () => trackedRepos.filter((r) => r.notifications_enabled !== false).length,
+    [trackedRepos],
+  );
 
   const filteredItems = useMemo(() => {
     if (!data) return [];
@@ -1055,16 +1086,102 @@ export function PullRequestsPage({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          {trackedRepos.length > 0 && onToggleRepoNotifications && (
+            <button
+              type="button"
+              aria-expanded={notifPanelOpen}
+              onClick={() => setNotifPanelOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                notifPanelOpen
+                  ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                  : "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600 hover:bg-slate-800"
+              }`}
+            >
+              {enabledNotifCount < trackedRepos.length ? (
+                <BellOff className="h-3.5 w-3.5 text-slate-400" />
+              ) : (
+                <Bell className="h-3.5 w-3.5 text-sky-400" />
+              )}
+              <span>Notifications</span>
+              {enabledNotifCount < trackedRepos.length && (
+                <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                  {enabledNotifCount}/{trackedRepos.length}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {notifPanelOpen && trackedRepos.length > 0 && onToggleRepoNotifications && (
+        <section
+          aria-label="Repository notification settings"
+          className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs"
+        >
+          <p className="text-[11px] font-medium text-slate-400">
+            Toggle unread notifications per repository (shared with Action Items)
+          </p>
+          <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
+            {trackedRepos.map((repo) => {
+              const enabled = repo.notifications_enabled !== false;
+              return (
+                <div
+                  key={repo.slug}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-100">{repo.label}</span>
+                    <span className="font-mono text-[11px] text-slate-400">{repo.full_name}</span>
+                    {repo.is_private !== null && (
+                      <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
+                        {repo.is_private ? "Private" : "Public"}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={notifBusySlugs.has(repo.slug)}
+                    aria-pressed={enabled}
+                    aria-label={
+                      enabled
+                        ? `Mute notifications for ${repo.full_name}`
+                        : `Enable notifications for ${repo.full_name}`
+                    }
+                    onClick={() => handleToggleNotif(repo.slug, !enabled)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-40 ${
+                      enabled
+                        ? "border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
+                        : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                    }`}
+                  >
+                    {enabled ? (
+                      <>
+                        <Bell className="h-3 w-3" />
+                        Notifications on
+                      </>
+                    ) : (
+                      <>
+                        <BellOff className="h-3 w-3" />
+                        Muted
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Repo Pill Bar */}
       {repoPills.length > 0 && (
@@ -1121,14 +1238,23 @@ export function PullRequestsPage({
                     {repo.count}
                   </span>
                 )}
-                {repo.unreadCount > 0 && (
-                  <span
-                    title={`${repo.unreadCount} unread`}
-                    className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true" />
-                    {repo.unreadCount}
+                {!repo.notificationsEnabled ? (
+                  <span title="Notifications muted" className="inline-flex items-center">
+                    <BellOff
+                      className="h-3 w-3 text-slate-500"
+                      aria-label="Notifications muted"
+                    />
                   </span>
+                ) : (
+                  repo.unreadCount > 0 && (
+                    <span
+                      title={`${repo.unreadCount} unread`}
+                      className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+                      {repo.unreadCount}
+                    </span>
+                  )
                 )}
               </button>
             );

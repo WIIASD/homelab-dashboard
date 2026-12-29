@@ -74,21 +74,35 @@ def _matches_query(pr: PullRequestItem, needle: str) -> bool:
 
 
 def _annotate_pr_list(
-    store: MetadataStore, response: PullRequestListResponse
+    store: MetadataStore,
+    response: PullRequestListResponse,
+    tracked_repos: list[TrackedIssueRepo],
 ) -> PullRequestListResponse:
-    annotated_items = store.annotate_pull_requests(response.items)
+    notif_by_slug = {entry.slug: entry.notifications_enabled for entry in tracked_repos}
+    annotated_raw = store.annotate_pull_requests(response.items)
+    final_items = [
+        pr.model_copy(update={"unread": False})
+        if not notif_by_slug.get(pr.repo_slug, True)
+        else pr
+        for pr in annotated_raw
+    ]
     unread_by_slug: dict[str, int] = {}
-    for pr in annotated_items:
+    for pr in final_items:
         if pr.unread:
             unread_by_slug[pr.repo_slug] = unread_by_slug.get(pr.repo_slug, 0) + 1
     updated_repos = [
-        summary.model_copy(update={"unread_count": unread_by_slug.get(summary.slug, 0)})
+        summary.model_copy(
+            update={
+                "unread_count": unread_by_slug.get(summary.slug, 0),
+                "notifications_enabled": notif_by_slug.get(summary.slug, True),
+            }
+        )
         for summary in response.repos
     ]
-    total_unread = sum(1 for pr in annotated_items if pr.unread)
+    total_unread = sum(1 for pr in final_items if pr.unread)
     return response.model_copy(
         update={
-            "items": annotated_items,
+            "items": final_items,
             "repos": updated_repos,
             "unread_count": total_unread,
         }
@@ -229,7 +243,9 @@ async def list_pull_requests(
         )
         cache[cache_key] = (time.monotonic() + _PR_CACHE_TTL_SECONDS, base_response)
 
-    annotated_response = _annotate_pr_list(request.app.state.metadata_store, base_response)
+    annotated_response = _annotate_pr_list(
+        request.app.state.metadata_store, base_response, all_repos
+    )
     needle = (q or "").strip().lower()
     if not needle:
         return annotated_response
@@ -314,8 +330,10 @@ async def get_pull_request_detail(
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    annotated_item = request.app.state.metadata_store.annotate_pull_request(detail.item)
-    return detail.model_copy(update={"item": annotated_item})
+    if matched.notifications_enabled:
+        annotated_item = request.app.state.metadata_store.annotate_pull_request(detail.item)
+        return detail.model_copy(update={"item": annotated_item})
+    return detail
 
 
 @router.post("/{repo_slug}/{number}/read", response_model=PullRequestReadStateResponse)

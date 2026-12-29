@@ -287,6 +287,19 @@ export async function addTrackedIssueRepo(payload: {
   return res.json();
 }
 
+export async function updateTrackedIssueRepo(
+  slug: string,
+  payload: { notifications_enabled: boolean },
+): Promise<TrackedIssueRepoStatus> {
+  const res = await apiFetch(`/api/issues/repos/${encodeURIComponent(slug)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
 export async function removeTrackedIssueRepo(slug: string): Promise<void> {
   const res = await apiFetch(`/api/issues/repos/${encodeURIComponent(slug)}`, {
     method: "DELETE",

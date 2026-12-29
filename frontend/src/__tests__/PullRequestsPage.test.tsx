@@ -592,4 +592,58 @@ describe("PullRequestsPage", () => {
       "2026-12-20T05:00:00+00:00",
     );
   });
+
+  it("supports per-repo notification toggles and muted repo pill badge", async () => {
+    const user = userEvent.setup();
+    const onToggleRepoNotifications = vi.fn().mockResolvedValue(undefined);
+    const reposWithMuted: TrackedIssueRepoStatus[] = [
+      { ...REPOS[0], notifications_enabled: true },
+      { ...REPOS[1], notifications_enabled: false },
+    ];
+
+    render(
+      <PullRequestsPage
+        data={{
+          ...SAMPLE_LIST,
+          unread_count: 1,
+          repos: [
+            { ...SAMPLE_LIST.repos[0], unread_count: 1, notifications_enabled: true },
+            { ...SAMPLE_LIST.repos[1], unread_count: 0, notifications_enabled: false },
+          ],
+          items: [
+            { ...SAMPLE_LIST.items[0], unread: true },
+            { ...SAMPLE_LIST.items[1], unread: false },
+          ],
+        }}
+        loading={false}
+        error={null}
+        stateFilter="open"
+        prQuery=""
+        selectedRepoSlug={null}
+        selectedPrRepoSlug={null}
+        selectedPrNumber={null}
+        trackedRepos={reposWithMuted}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onPrQueryChange={vi.fn()}
+        onSelectRepo={vi.fn()}
+        onSelectPr={vi.fn()}
+        onToggleRepoNotifications={onToggleRepoNotifications}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("Notifications muted")).toBeInTheDocument();
+    const notifBtn = screen.getByRole("button", { name: /Notifications/i });
+    expect(notifBtn).toHaveTextContent("1/2");
+    await user.click(notifBtn);
+
+    await user.click(screen.getByRole("button", { name: "Mute notifications for owner/app" }));
+    expect(onToggleRepoNotifications).toHaveBeenCalledWith("app", false);
+
+    await user.click(
+      screen.getByRole("button", { name: "Enable notifications for owner/service" }),
+    );
+    expect(onToggleRepoNotifications).toHaveBeenLastCalledWith("service", true);
+  });
 });

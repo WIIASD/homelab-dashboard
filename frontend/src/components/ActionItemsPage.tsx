@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   CheckCheck,
   CheckCircle2,
   CircleDot,
@@ -70,6 +72,7 @@ interface ActionItemsPageProps {
     lastReadAt: string | null,
   ) => void;
   onRepoMarkedAllRead?: (readAllBefore: string) => void;
+  onToggleRepoNotifications?: (slug: string, enabled: boolean) => Promise<void> | void;
   onRefresh: () => void;
 }
 
@@ -121,6 +124,7 @@ export function ActionItemsPage({
   onSelectIssue,
   onIssueReadStateChange,
   onRepoMarkedAllRead,
+  onToggleRepoNotifications,
   onRefresh,
 }: ActionItemsPageProps) {
   const [detail, setDetail] = useState<ActionItemDetailResponse | null>(null);
@@ -142,7 +146,34 @@ export function ActionItemsPage({
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [sortBy, setSortBy] = useState<IssueSortKey>("updated_desc");
   const [readBusyNumbers, setReadBusyNumbers] = useState<Set<number>>(() => new Set());
+  const [notifBusySlugs, setNotifBusySlugs] = useState<Set<string>>(() => new Set());
   const [markAllBusy, setMarkAllBusy] = useState(false);
+
+  const activeRepoEntry = useMemo(
+    () =>
+      trackedRepos.find((t) =>
+        activeRepoSlug === null ? t.is_default : t.slug === activeRepoSlug,
+      ) ?? null,
+    [trackedRepos, activeRepoSlug],
+  );
+
+  const handleToggleNotif = async (slug: string, enabled: boolean) => {
+    if (!onToggleRepoNotifications) return;
+    setNotifBusySlugs((prev) => {
+      const next = new Set(prev);
+      next.add(slug);
+      return next;
+    });
+    try {
+      await onToggleRepoNotifications(slug, enabled);
+    } finally {
+      setNotifBusySlugs((prev) => {
+        const next = new Set(prev);
+        next.delete(slug);
+        return next;
+      });
+    }
+  };
 
   useEffect(() => {
     setAssigneeFilter("all");
@@ -731,7 +762,42 @@ export function ActionItemsPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {activeRepoEntry && onToggleRepoNotifications && (
+            <button
+              type="button"
+              disabled={notifBusySlugs.has(activeRepoEntry.slug)}
+              aria-pressed={activeRepoEntry.notifications_enabled !== false}
+              aria-label={
+                activeRepoEntry.notifications_enabled !== false
+                  ? `Mute notifications for ${activeRepoEntry.full_name}`
+                  : `Enable notifications for ${activeRepoEntry.full_name}`
+              }
+              onClick={() =>
+                handleToggleNotif(
+                  activeRepoEntry.slug,
+                  activeRepoEntry.notifications_enabled === false,
+                )
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                activeRepoEntry.notifications_enabled !== false
+                  ? "border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
+                  : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+              }`}
+            >
+              {activeRepoEntry.notifications_enabled !== false ? (
+                <>
+                  <Bell className="h-3.5 w-3.5" />
+                  Notifications on
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-3.5 w-3.5" />
+                  Muted
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefresh}
@@ -800,17 +866,26 @@ export function ActionItemsPage({
                         {t.open_count}
                       </span>
                     )}
-                    {(t.unread_count ?? 0) > 0 && (
-                      <span
-                        title={`${t.unread_count} unread`}
-                        className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
-                      >
-                        <span
-                          className="h-1.5 w-1.5 rounded-full bg-sky-400"
-                          aria-hidden="true"
+                    {t.notifications_enabled === false ? (
+                      <span title="Notifications muted" className="inline-flex items-center">
+                        <BellOff
+                          className="h-3 w-3 text-slate-500"
+                          aria-label="Notifications muted"
                         />
-                        {t.unread_count}
                       </span>
+                    ) : (
+                      (t.unread_count ?? 0) > 0 && (
+                        <span
+                          title={`${t.unread_count} unread`}
+                          className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-sky-400"
+                            aria-hidden="true"
+                          />
+                          {t.unread_count}
+                        </span>
+                      )
                     )}
                   </button>
                 );
@@ -962,37 +1037,71 @@ export function ActionItemsPage({
                           )}
                         </div>
 
-                        {confirmRemoveSlug === t.slug ? (
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[11px] text-amber-200">Remove tab?</span>
+                        <div className="flex items-center gap-1.5">
+                          {onToggleRepoNotifications && (
                             <button
                               type="button"
-                              disabled={repoBusy}
-                              onClick={() => handleRemoveRepo(t.slug)}
-                              className="rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                              disabled={notifBusySlugs.has(t.slug)}
+                              aria-pressed={t.notifications_enabled !== false}
+                              aria-label={
+                                t.notifications_enabled !== false
+                                  ? `Mute notifications for ${t.full_name}`
+                                  : `Enable notifications for ${t.full_name}`
+                              }
+                              onClick={() =>
+                                handleToggleNotif(t.slug, t.notifications_enabled === false)
+                              }
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-40 ${
+                                t.notifications_enabled !== false
+                                  ? "border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
+                                  : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                              }`}
                             >
-                              Confirm
+                              {t.notifications_enabled !== false ? (
+                                <>
+                                  <Bell className="h-3 w-3" />
+                                  Notifications on
+                                </>
+                              ) : (
+                                <>
+                                  <BellOff className="h-3 w-3" />
+                                  Muted
+                                </>
+                              )}
                             </button>
+                          )}
+                          {confirmRemoveSlug === t.slug ? (
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-amber-200">Remove tab?</span>
+                              <button
+                                type="button"
+                                disabled={repoBusy}
+                                onClick={() => handleRemoveRepo(t.slug)}
+                                className="rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveSlug(null)}
+                                className="rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => setConfirmRemoveSlug(null)}
-                              className="rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800"
+                              disabled={trackedRepos.length <= 1 || repoBusy}
+                              onClick={() => setConfirmRemoveSlug(t.slug)}
+                              aria-label={`Remove ${t.full_name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-40"
                             >
-                              Cancel
+                              <Trash2 className="h-3 w-3" />
+                              Remove
                             </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={trackedRepos.length <= 1 || repoBusy}
-                            onClick={() => setConfirmRemoveSlug(t.slug)}
-                            aria-label={`Remove ${t.full_name}`}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400 transition hover:border-rose-500/50 hover:text-rose-200 disabled:opacity-40"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Remove
-                          </button>
-                        )}
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

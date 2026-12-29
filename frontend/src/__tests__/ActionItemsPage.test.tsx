@@ -694,4 +694,78 @@ describe("ActionItemsPage", () => {
     await user.selectOptions(sortSelect, "unread_first");
     expect(getOrder()).toEqual(["Beta issue", "Alpha issue", "Gamma issue"]);
   });
+
+  it("supports per-repo notification toggles in header and manage panel", async () => {
+    const user = userEvent.setup();
+    const onToggleRepoNotifications = vi.fn().mockResolvedValue(undefined);
+    const repos: TrackedIssueRepoStatus[] = [
+      {
+        slug: "ops",
+        full_name: "owner/ops",
+        label: "ops",
+        is_default: true,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        repo_url: "https://github.com/owner/ops",
+        is_private: true,
+        open_count: 1,
+        unread_count: 1,
+        notifications_enabled: true,
+        error: null,
+      },
+      {
+        slug: "secret-lab",
+        full_name: "owner/secret-lab",
+        label: "secret-lab",
+        is_default: false,
+        sort_order: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        repo_url: "https://github.com/owner/secret-lab",
+        is_private: true,
+        open_count: 2,
+        unread_count: 2,
+        notifications_enabled: false,
+        error: null,
+      },
+    ];
+
+    render(
+      <ActionItemsPage
+        items={sampleIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        trackedRepos={repos}
+        activeRepoSlug={null}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onToggleRepoNotifications={onToggleRepoNotifications}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    // Muted repo tab renders Notifications muted icon instead of unread pill
+    expect(screen.getByLabelText("Notifications muted")).toBeInTheDocument();
+
+    // Header quick toggle mutes active repo (ops)
+    await user.click(screen.getByRole("button", { name: "Mute notifications for owner/ops" }));
+    expect(onToggleRepoNotifications).toHaveBeenCalledWith("ops", false);
+
+    // Manage panel toggle re-enables muted repo (secret-lab)
+    await user.click(screen.getByRole("button", { name: /Add Repo/i }));
+    await user.click(
+      screen.getByRole("button", { name: "Enable notifications for owner/secret-lab" }),
+    );
+    expect(onToggleRepoNotifications).toHaveBeenLastCalledWith("secret-lab", true);
+  });
 });
