@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
@@ -28,6 +29,27 @@ from app.services.github_client import GitHubClientError
 router = APIRouter(prefix="/issues", tags=["issues"])
 
 _FULL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_REPO_ENRICH_CACHE_TTL_SECONDS = 30.0
+
+
+def _get_repo_enrich_cache(
+    request: Request,
+) -> dict[str, tuple[float, bool | None, list[ActionItem]]]:
+    cache = getattr(request.app.state, "issue_repo_enrich_cache", None)
+    if cache is None:
+        cache = {}
+        request.app.state.issue_repo_enrich_cache = cache
+    return cache
+
+
+def _invalidate_repo_enrich_cache(request: Request, full_name: str | None = None) -> None:
+    cache = getattr(request.app.state, "issue_repo_enrich_cache", None)
+    if not cache:
+        return
+    if full_name is None:
+        cache.clear()
+    else:
+        cache.pop(full_name.strip().lower(), None)
 
 
 def _resolve_target_repo(request: Request, repo_ref: str | None) -> tuple[str | None, str | None]:
@@ -52,7 +74,12 @@ def _resolve_target_repo(request: Request, repo_ref: str | None) -> tuple[str | 
     return settings.github_issues_repo, None
 
 
-async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssueRepoStatus:
+async def _enrich_repo(
+    request: Request,
+    entry: TrackedIssueRepo,
+    *,
+    refresh: bool = False,
+) -> TrackedIssueRepoStatus:
     settings = request.app.state.settings
     github_client = request.app.state.github_client
     repo_url = github_client.repo_url_for(entry.full_name) or f"https://github.com/{entry.full_name}"
@@ -65,21 +92,42 @@ async def _enrich_repo(request: Request, entry: TrackedIssueRepo) -> TrackedIssu
             error="GitHub token is not configured.",
         )
 
+    cache = _get_repo_enrich_cache(request)
+    cache_key = entry.full_name.strip().lower()
+    now = time.monotonic()
+
     is_private: bool | None = None
     open_count: int | None = None
     unread_count: int | None = None
     error: str | None = None
-    try:
-        info, open_items = await asyncio.gather(
-            github_client.get_repo_info(entry.full_name),
-            github_client.list_issues(state="open", repo=entry.full_name),
-        )
-        is_private = bool(info.get("private")) if "private" in info else None
+    open_items: list[ActionItem] | None = None
+
+    if not refresh and cache_key in cache:
+        expires_at, cached_private, cached_open_items = cache[cache_key]
+        if now < expires_at:
+            is_private = cached_private
+            open_items = cached_open_items
+
+    if open_items is None:
+        try:
+            info, fetched_items = await asyncio.gather(
+                github_client.get_repo_info(entry.full_name),
+                github_client.list_issues(state="open", repo=entry.full_name),
+            )
+            is_private = bool(info.get("private")) if "private" in info else None
+            open_items = fetched_items
+            cache[cache_key] = (
+                time.monotonic() + _REPO_ENRICH_CACHE_TTL_SECONDS,
+                is_private,
+                open_items,
+            )
+        except GitHubClientError as exc:
+            error = str(exc)
+
+    if open_items is not None:
         open_count = len(open_items)
         annotated = request.app.state.metadata_store.annotate_issues(entry.full_name, open_items)
         unread_count = sum(1 for item in annotated if item.unread)
-    except GitHubClientError as exc:
-        error = str(exc)
 
     return TrackedIssueRepoStatus(
         **entry.model_dump(),
@@ -177,7 +225,10 @@ async def list_labels(
 
 
 @router.get("/repos", response_model=TrackedRepoListResponse)
-async def list_tracked_repos(request: Request) -> TrackedRepoListResponse:
+async def list_tracked_repos(
+    request: Request,
+    refresh: bool = Query(default=False, description="Bypass repository summary cache"),
+) -> TrackedRepoListResponse:
     settings = request.app.state.settings
     store = request.app.state.metadata_store
     entries = store.list_tracked_repos()
@@ -194,7 +245,7 @@ async def list_tracked_repos(request: Request) -> TrackedRepoListResponse:
             error="GitHub token is not configured.",
         )
 
-    enriched = await asyncio.gather(*[_enrich_repo(request, e) for e in entries])
+    enriched = await asyncio.gather(*[_enrich_repo(request, e, refresh=refresh) for e in entries])
     return TrackedRepoListResponse(items=list(enriched), configured=True, error=None)
 
 
@@ -260,7 +311,8 @@ async def add_tracked_repo(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    return await _enrich_repo(request, entry)
+    _invalidate_repo_enrich_cache(request, canonical_name)
+    return await _enrich_repo(request, entry, refresh=True)
 
 
 @router.delete("/repos/{slug}")
@@ -269,6 +321,7 @@ async def remove_tracked_repo(slug: str, request: Request) -> dict[str, object]:
     removed = store.remove_tracked_repo(slug)
     if not removed:
         raise HTTPException(status_code=404, detail=f"Tracked repository '{slug}' not found.")
+    _invalidate_repo_enrich_cache(request)
     return {"slug": slug, "deleted": True}
 
 
@@ -357,7 +410,7 @@ async def create_issue(
     github_client = request.app.state.github_client
     target_repo, _ = _resolve_target_repo(request, repo)
     try:
-        return await github_client.create_issue(
+        created = await github_client.create_issue(
             title=payload.title,
             body=payload.body,
             labels=payload.labels,
@@ -365,6 +418,8 @@ async def create_issue(
         )
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    _invalidate_repo_enrich_cache(request, target_repo)
+    return created
 
 
 @router.patch("/{number}", response_model=ActionItem)
@@ -377,7 +432,7 @@ async def update_issue(
     github_client = request.app.state.github_client
     target_repo, _ = _resolve_target_repo(request, repo)
     try:
-        return await github_client.update_issue(
+        updated = await github_client.update_issue(
             number=number,
             state=payload.state,
             title=payload.title,
@@ -387,3 +442,5 @@ async def update_issue(
         )
     except GitHubClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    _invalidate_repo_enrich_cache(request, target_repo)
+    return updated
