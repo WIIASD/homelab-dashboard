@@ -26,6 +26,8 @@ import type {
   ProxyOptionsResponse,
   PullRequestDetailResponse,
   PullRequestListResponse,
+  PullRequestMarkAllReadResponse,
+  PullRequestReadStateResponse,
   SecurityOverviewResponse,
   StackRedeployResponse,
   TrackedIssueRepoStatus,
@@ -449,6 +451,36 @@ export async function fetchPullRequestDetail(
   number: number,
 ): Promise<PullRequestDetailResponse> {
   const res = await apiFetch(`/api/prs/${encodeURIComponent(repoSlug)}/${number}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function setPullRequestReadState(
+  repoSlug: string,
+  number: number,
+  options: { unread?: boolean; seen_updated_at?: string | null } = {},
+): Promise<PullRequestReadStateResponse> {
+  const res = await apiFetch(`/api/prs/${encodeURIComponent(repoSlug)}/${number}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      unread: Boolean(options.unread),
+      seen_updated_at: options.seen_updated_at ?? null,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function markAllPullRequestsRead(
+  options: { repo?: string | null; up_to?: string | null } = {},
+): Promise<PullRequestMarkAllReadResponse> {
+  const query = options.repo ? `?repo=${encodeURIComponent(options.repo)}` : "";
+  const res = await apiFetch(`/api/prs/mark-all-read${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ up_to: options.up_to ?? null }),
+  });
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

@@ -1,6 +1,11 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import {
+  fetchPullRequestDetail,
+  markAllPullRequestsRead,
+  setPullRequestReadState,
+} from "../api";
 import { PullRequestsPage } from "../components/PullRequestsPage";
 import type { PullRequestListResponse, TrackedIssueRepoStatus } from "../types";
 
@@ -8,6 +13,21 @@ vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return {
     ...actual,
+    setPullRequestReadState: vi
+      .fn()
+      .mockImplementation(
+        async (repoSlug: string, number: number, options?: { unread?: boolean }) => ({
+          repo: `owner/${repoSlug}`,
+          repo_slug: repoSlug,
+          number,
+          unread: Boolean(options?.unread),
+          last_read_at: "2026-12-20T05:00:00+00:00",
+        }),
+      ),
+    markAllPullRequestsRead: vi.fn().mockResolvedValue({
+      repos: ["owner/app", "owner/service"],
+      read_all_before: "2026-12-20T05:00:00+00:00",
+    }),
     fetchPullRequestDetail: vi.fn().mockResolvedValue({
       item: {
         number: 12,
@@ -361,5 +381,215 @@ describe("PullRequestsPage", () => {
 
     await user.click(screen.getByRole("button", { name: /Back to Pull Requests/i }));
     expect(onSelectPr).toHaveBeenCalledWith(null, null);
+  });
+
+  it("shows unread dots, filters unread PRs, toggles read state, and marks all read", async () => {
+    const user = userEvent.setup();
+    const onPrReadStateChange = vi.fn();
+    const onPrsMarkedAllRead = vi.fn();
+
+    const unreadList: PullRequestListResponse = {
+      ...SAMPLE_LIST,
+      unread_count: 1,
+      repos: [
+        { ...SAMPLE_LIST.repos[0], unread_count: 1 },
+        { ...SAMPLE_LIST.repos[1], unread_count: 0 },
+      ],
+      items: [
+        { ...SAMPLE_LIST.items[0], unread: true },
+        { ...SAMPLE_LIST.items[1], unread: false },
+      ],
+    };
+
+    const { rerender } = render(
+      <PullRequestsPage
+        data={unreadList}
+        loading={false}
+        error={null}
+        stateFilter="open"
+        prQuery=""
+        selectedRepoSlug={null}
+        selectedPrRepoSlug={null}
+        selectedPrNumber={null}
+        trackedRepos={REPOS}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onPrQueryChange={vi.fn()}
+        onSelectRepo={vi.fn()}
+        onSelectPr={vi.fn()}
+        onPrReadStateChange={onPrReadStateChange}
+        onPrsMarkedAllRead={onPrsMarkedAllRead}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByLabelText("Unread pull request")).toHaveLength(1);
+    const unreadBtn = screen.getByRole("button", { name: "Unread (1)" });
+    await user.click(unreadBtn);
+    expect(unreadBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Add unified PR view")).toBeInTheDocument();
+    expect(screen.queryByText("WIP database index")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Mark PR #12 as read" }));
+    await waitFor(() => {
+      expect(setPullRequestReadState).toHaveBeenCalledWith("app", 12, {
+        unread: false,
+        seen_updated_at: "2026-12-20T01:00:00Z",
+      });
+    });
+    expect(onPrReadStateChange).toHaveBeenCalledWith(
+      "app",
+      12,
+      false,
+      "2026-12-20T05:00:00+00:00",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Mark all read" }));
+    await waitFor(() => {
+      expect(markAllPullRequestsRead).toHaveBeenCalledWith({
+        repo: null,
+        up_to: "2026-12-20T01:00:00Z",
+      });
+    });
+    expect(onPrsMarkedAllRead).toHaveBeenCalledWith(null, "2026-12-20T05:00:00+00:00");
+
+    rerender(
+      <PullRequestsPage
+        data={{
+          ...SAMPLE_LIST,
+          unread_count: 0,
+          items: [{ ...SAMPLE_LIST.items[1], unread: false }],
+        }}
+        loading={false}
+        error={null}
+        stateFilter="open"
+        prQuery=""
+        selectedRepoSlug={null}
+        selectedPrRepoSlug={null}
+        selectedPrNumber={null}
+        trackedRepos={REPOS}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onPrQueryChange={vi.fn()}
+        onSelectRepo={vi.fn()}
+        onSelectPr={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("No unread open pull requests.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear unread filter" }));
+    expect(screen.getByText("WIP database index")).toBeInTheDocument();
+  });
+
+  it("auto-marks unread PR read on detail open and highlights new activity", async () => {
+    const user = userEvent.setup();
+    const onPrReadStateChange = vi.fn();
+
+    vi.mocked(fetchPullRequestDetail).mockResolvedValueOnce({
+      item: {
+        ...SAMPLE_LIST.items[0],
+        number: 12,
+        unread: true,
+        last_read_at: "2026-12-20T02:00:00+00:00",
+        updated_at: "2026-12-20T04:00:00Z",
+      },
+      checks: { state: "success", total: 0, passed: 0, failed: 0, pending: 0, items: [] },
+      files: [],
+      comments: [
+        {
+          id: 50,
+          author: "alice",
+          body: "Old PR comment.",
+          html_url: "https://github.com/owner/app/pull/12#issuecomment-50",
+          created_at: "2026-12-20T01:30:00Z",
+          updated_at: "2026-12-20T01:30:00Z",
+        },
+        {
+          id: 51,
+          author: "bob",
+          body: "Fresh PR comment.",
+          html_url: "https://github.com/owner/app/pull/12#issuecomment-51",
+          created_at: "2026-12-20T03:00:00Z",
+          updated_at: "2026-12-20T03:00:00Z",
+        },
+      ],
+      reviews: [
+        {
+          id: 60,
+          author: "maintainer",
+          state: "APPROVED",
+          body: "Approved after update",
+          html_url: "https://github.com/owner/app/pull/12#pullrequestreview-60",
+          submitted_at: "2026-12-20T03:30:00Z",
+        },
+      ],
+      review_comments: [],
+    });
+
+    render(
+      <PullRequestsPage
+        data={SAMPLE_LIST}
+        loading={false}
+        error={null}
+        stateFilter="open"
+        prQuery=""
+        selectedRepoSlug="app"
+        selectedPrRepoSlug="app"
+        selectedPrNumber={12}
+        trackedRepos={REPOS}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onPrQueryChange={vi.fn()}
+        onSelectRepo={vi.fn()}
+        onSelectPr={vi.fn()}
+        onPrReadStateChange={onPrReadStateChange}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fresh PR comment.")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("separator", { name: "New since last visit" })).toBeInTheDocument();
+    expect(screen.getAllByText("New")).toHaveLength(2);
+
+    const oldEl = document.getElementById("comment-50");
+    const newEl = document.getElementById("comment-51");
+    const sepEl = screen.getByRole("separator", { name: "New since last visit" });
+    expect(
+      Boolean(oldEl && (oldEl.compareDocumentPosition(sepEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    ).toBe(true);
+    expect(
+      Boolean(newEl && (sepEl.compareDocumentPosition(newEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    ).toBe(true);
+
+    await waitFor(() => {
+      expect(setPullRequestReadState).toHaveBeenCalledWith("app", 12, {
+        unread: false,
+        seen_updated_at: "2026-12-20T04:00:00Z",
+      });
+    });
+    expect(onPrReadStateChange).toHaveBeenCalledWith(
+      "app",
+      12,
+      false,
+      "2026-12-20T05:00:00+00:00",
+    );
+
+    const markUnreadBtn = await screen.findByRole("button", { name: "Mark PR #12 as unread" });
+    await user.click(markUnreadBtn);
+    await waitFor(() => {
+      expect(setPullRequestReadState).toHaveBeenLastCalledWith("app", 12, {
+        unread: true,
+        seen_updated_at: "2026-12-20T04:00:00Z",
+      });
+    });
+    expect(onPrReadStateChange).toHaveBeenLastCalledWith(
+      "app",
+      12,
+      true,
+      "2026-12-20T05:00:00+00:00",
+    );
   });
 });

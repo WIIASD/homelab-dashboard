@@ -944,6 +944,8 @@ export interface PullRequestItem {
   updated_at: string;
   merged_at: string | null;
   closed_at: string | null;
+  unread?: boolean;
+  last_read_at?: string | null;
 }
 
 export interface PullRequestRepoSummary {
@@ -953,6 +955,7 @@ export interface PullRequestRepoSummary {
   repo_url: string;
   open_count: number;
   pr_count: number;
+  unread_count?: number;
   error: string | null;
 }
 
@@ -960,10 +963,24 @@ export interface PullRequestListResponse {
   items: PullRequestItem[];
   repos: PullRequestRepoSummary[];
   open_total: number;
+  unread_count?: number;
   configured: boolean;
   errors: string[];
   cached: boolean;
   fetched_at: string | null;
+}
+
+export interface PullRequestReadStateResponse {
+  repo: string;
+  repo_slug: string;
+  number: number;
+  unread: boolean;
+  last_read_at: string | null;
+}
+
+export interface PullRequestMarkAllReadResponse {
+  repos: string[];
+  read_all_before: string;
 }
 
 export interface PullRequestFile {

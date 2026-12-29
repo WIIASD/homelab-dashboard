@@ -10,6 +10,7 @@ from app.models import (
     OpenRouterSnapshot,
     ProxyMetadata,
     ProxyMetadataUpdate,
+    PullRequestItem,
     TrackedIssueRepo,
 )
 
@@ -138,6 +139,25 @@ class MetadataStore:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS issue_repo_watermarks (
+                    repo TEXT PRIMARY KEY,
+                    read_all_before TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pr_read_state (
+                    repo TEXT NOT NULL,
+                    pr_number INTEGER NOT NULL,
+                    last_read_at TEXT,
+                    forced_unread INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (repo, pr_number)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pr_repo_watermarks (
                     repo TEXT PRIMARY KEY,
                     read_all_before TEXT NOT NULL
                 )
@@ -505,9 +525,9 @@ class MetadataStore:
         items.reverse()
         return items
 
-    def _compute_read_state(
+    def _compute_read_state_for_timestamp(
         self,
-        item: ActionItem,
+        updated_at: str,
         row: sqlite3.Row | None,
         watermark_iso: str | None,
     ) -> tuple[bool, str | None]:
@@ -533,9 +553,17 @@ class MetadataStore:
         if effective_dt is None:
             return True, None
 
-        updated_dt = _parse_iso_utc(item.updated_at)
+        updated_dt = _parse_iso_utc(updated_at)
         unread = bool(updated_dt is not None and updated_dt > effective_dt)
         return unread, effective_iso
+
+    def _compute_read_state(
+        self,
+        item: ActionItem,
+        row: sqlite3.Row | None,
+        watermark_iso: str | None,
+    ) -> tuple[bool, str | None]:
+        return self._compute_read_state_for_timestamp(item.updated_at, row, watermark_iso)
 
     def annotate_issues(self, repo: str, items: list[ActionItem]) -> list[ActionItem]:
         if not items:
@@ -652,6 +680,116 @@ class MetadataStore:
                 "UPDATE issue_read_state SET forced_unread = 0 WHERE repo = ?",
                 (repo_key,),
             )
+            conn.commit()
+        return watermark_iso
+
+    def annotate_pull_requests(self, items: list[PullRequestItem]) -> list[PullRequestItem]:
+        if not items:
+            return []
+        repo_keys = sorted({pr.repo.strip().lower() for pr in items if pr.repo.strip()})
+        if not repo_keys:
+            return items
+        placeholders = ", ".join("?" for _ in repo_keys)
+        with self._connect() as conn:
+            wm_rows = conn.execute(
+                f"SELECT repo, read_all_before FROM pr_repo_watermarks "
+                f"WHERE repo IN ({placeholders})",
+                repo_keys,
+            ).fetchall()
+            state_rows = conn.execute(
+                f"SELECT repo, pr_number, last_read_at, forced_unread FROM pr_read_state "
+                f"WHERE repo IN ({placeholders})",
+                repo_keys,
+            ).fetchall()
+        wm_map = {str(r["repo"]): str(r["read_all_before"]) for r in wm_rows}
+        row_map = {(str(r["repo"]), int(r["pr_number"])): r for r in state_rows}
+        annotated: list[PullRequestItem] = []
+        for pr in items:
+            repo_key = pr.repo.strip().lower()
+            if not repo_key:
+                annotated.append(pr)
+                continue
+            unread, last_read_at = self._compute_read_state_for_timestamp(
+                pr.updated_at,
+                row_map.get((repo_key, pr.number)),
+                wm_map.get(repo_key),
+            )
+            annotated.append(
+                pr.model_copy(update={"unread": unread, "last_read_at": last_read_at})
+            )
+        return annotated
+
+    def annotate_pull_request(self, pr: PullRequestItem) -> PullRequestItem:
+        return self.annotate_pull_requests([pr])[0]
+
+    def mark_pr_read(
+        self, repo: str, pr_number: int, seen_updated_at: str | None = None
+    ) -> str:
+        repo_key = repo.strip().lower()
+        now_dt = datetime.now(timezone.utc)
+        seen_dt = _parse_iso_utc(seen_updated_at)
+        target_dt = max(now_dt, seen_dt) if seen_dt is not None else now_dt
+        target_iso = target_dt.isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pr_read_state (repo, pr_number, last_read_at, forced_unread)
+                VALUES (?, ?, ?, 0)
+                ON CONFLICT(repo, pr_number) DO UPDATE SET
+                    last_read_at = excluded.last_read_at,
+                    forced_unread = 0
+                """,
+                (repo_key, pr_number, target_iso),
+            )
+            conn.commit()
+        return target_iso
+
+    def mark_pr_unread(self, repo: str, pr_number: int) -> str | None:
+        repo_key = repo.strip().lower()
+        with self._connect() as conn:
+            existing_row = conn.execute(
+                "SELECT last_read_at FROM pr_read_state WHERE repo = ? AND pr_number = ?",
+                (repo_key, pr_number),
+            ).fetchone()
+            existing_iso = (
+                str(existing_row["last_read_at"])
+                if existing_row is not None and existing_row["last_read_at"]
+                else None
+            )
+            conn.execute(
+                """
+                INSERT INTO pr_read_state (repo, pr_number, last_read_at, forced_unread)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT(repo, pr_number) DO UPDATE SET
+                    last_read_at = excluded.last_read_at,
+                    forced_unread = 1
+                """,
+                (repo_key, pr_number, existing_iso),
+            )
+            conn.commit()
+        return existing_iso
+
+    def mark_pr_repos_all_read(self, repos: list[str], up_to: str | None = None) -> str:
+        now_dt = datetime.now(timezone.utc)
+        up_to_dt = _parse_iso_utc(up_to)
+        target_dt = max(now_dt, up_to_dt) if up_to_dt is not None else now_dt
+        watermark_iso = target_dt.isoformat()
+        unique_keys = sorted({r.strip().lower() for r in repos if r.strip()})
+        with self._connect() as conn:
+            for repo_key in unique_keys:
+                conn.execute(
+                    """
+                    INSERT INTO pr_repo_watermarks (repo, read_all_before)
+                    VALUES (?, ?)
+                    ON CONFLICT(repo) DO UPDATE SET
+                        read_all_before = excluded.read_all_before
+                    """,
+                    (repo_key, watermark_iso),
+                )
+                conn.execute(
+                    "UPDATE pr_read_state SET forced_unread = 0 WHERE repo = ?",
+                    (repo_key,),
+                )
             conn.commit()
         return watermark_iso
 
