@@ -867,11 +867,12 @@ export function ActionItemsPage({
                       </span>
                     )}
                     {t.notifications_enabled === false ? (
-                      <BellOff
-                        className="h-3 w-3 text-slate-500"
-                        aria-label="Notifications muted"
-                        title="Notifications muted"
-                      />
+                      <span title="Notifications muted" className="inline-flex items-center">
+                        <BellOff
+                          className="h-3 w-3 text-slate-500"
+                          aria-label="Notifications muted"
+                        />
+                      </span>
                     ) : (
                       (t.unread_count ?? 0) > 0 && (
                         <span

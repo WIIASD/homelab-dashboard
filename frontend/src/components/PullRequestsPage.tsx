@@ -1239,11 +1239,12 @@ export function PullRequestsPage({
                   </span>
                 )}
                 {!repo.notificationsEnabled ? (
-                  <BellOff
-                    className="h-3 w-3 text-slate-500"
-                    aria-label="Notifications muted"
-                    title="Notifications muted"
-                  />
+                  <span title="Notifications muted" className="inline-flex items-center">
+                    <BellOff
+                      className="h-3 w-3 text-slate-500"
+                      aria-label="Notifications muted"
+                    />
+                  </span>
                 ) : (
                   repo.unreadCount > 0 && (
                     <span
