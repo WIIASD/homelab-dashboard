@@ -194,6 +194,13 @@ export function App() {
   const [lastAutoSyncedAt, setLastAutoSyncedAt] = useState<string | null>(null);
   const lastPollAtRef = useRef<number>(Date.now());
   const pollInFlightRef = useRef<boolean>(false);
+  const loadedTabsRef = useRef({
+    proxies: false,
+    proxmox: false,
+    stacks: false,
+    security: false,
+  });
+  const badgesBootstrappedRef = useRef(false);
 
   const navigate = useCallback((path: string) => {
     if (window.location.pathname + window.location.hash !== path) {
@@ -516,43 +523,71 @@ export function App() {
       .finally(() => setAuthLoading(false));
   }, []);
 
+  const isDetailRoute = route.issueNumber !== null || route.prNumber !== null;
+
   useEffect(() => {
     if (!isReady) return;
-    fetchHealth()
-      .then(setHealth)
-      .catch(() => setHealth(null));
-    loadTrackedRepos();
-    loadProxies(false);
-    loadProxmox(false);
-    loadContainers();
-    loadStacks();
-    loadWatchtower();
-    loadSecurity(false);
-    loadOpenRouter(false);
+    if (route.tab === "server" && !loadedTabsRef.current.proxmox) {
+      loadedTabsRef.current.proxmox = true;
+      void loadProxmox(false);
+    } else if (route.tab === "proxies" && !loadedTabsRef.current.proxies) {
+      loadedTabsRef.current.proxies = true;
+      void loadProxies(false);
+    } else if (route.tab === "containers" && !loadedTabsRef.current.stacks) {
+      loadedTabsRef.current.stacks = true;
+      void loadStacks();
+    } else if (route.tab === "security" && !loadedTabsRef.current.security) {
+      loadedTabsRef.current.security = true;
+      void loadSecurity(false);
+    }
+  }, [isReady, route.tab, loadProxmox, loadProxies, loadStacks, loadSecurity]);
+
+  useEffect(() => {
+    if (!isReady || badgesBootstrappedRef.current) return;
+    const bootstrap = () => {
+      if (badgesBootstrappedRef.current) return;
+      badgesBootstrappedRef.current = true;
+      fetchHealth()
+        .then(setHealth)
+        .catch(() => setHealth(null));
+      void loadTrackedRepos();
+      if (!(route.tab === "prs" && route.prNumber === null)) {
+        void loadPullRequests(false);
+      }
+      void loadContainers();
+      void loadWatchtower();
+      void loadOpenRouter(false);
+    };
+    if (!isDetailRoute) {
+      bootstrap();
+      return;
+    }
+    const timer = window.setTimeout(bootstrap, 350);
+    return () => window.clearTimeout(timer);
   }, [
     isReady,
+    isDetailRoute,
+    route.tab,
+    route.prNumber,
     loadTrackedRepos,
-    loadProxies,
-    loadProxmox,
+    loadPullRequests,
     loadContainers,
-    loadStacks,
     loadWatchtower,
-    loadSecurity,
     loadOpenRouter,
   ]);
 
   useEffect(() => {
-    if (!isReady) return;
-    loadIssues();
+    if (!isReady || route.tab !== "actions" || route.issueNumber !== null) return;
+    void loadIssues();
     fetchIssueLabels(activeRepoParam)
       .then(setLabels)
       .catch(() => setLabels([]));
-  }, [isReady, loadIssues, activeRepoParam]);
+  }, [isReady, route.tab, route.issueNumber, loadIssues, activeRepoParam]);
 
   useEffect(() => {
-    if (!isReady) return;
-    loadPullRequests(false);
-  }, [isReady, loadPullRequests]);
+    if (!isReady || route.tab !== "prs" || route.prNumber !== null) return;
+    void loadPullRequests(false);
+  }, [isReady, route.tab, route.prNumber, loadPullRequests]);
 
   useEffect(() => {
     if (!isReady || route.tab !== "server" || route.proxmoxSelection !== null || !pveAutoRefresh) {
@@ -614,6 +649,7 @@ export function App() {
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
+    loadedTabsRef.current = { proxies: true, proxmox: true, stacks: true, security: true };
     await Promise.all([
       loadProxies(true),
       loadTrackedRepos(true),

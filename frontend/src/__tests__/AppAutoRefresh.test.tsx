@@ -1,9 +1,16 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  fetchIssueDetail,
+  fetchIssueLabels,
+  fetchIssues,
   fetchOpenRouterOverview,
   fetchPortainerContainers,
+  fetchPortainerStacks,
+  fetchProxmoxOverview,
+  fetchProxies,
   fetchPullRequests,
+  fetchSecurityOverview,
   fetchTrackedIssueRepos,
   fetchWatchtowerStatus,
 } from "../api";
@@ -64,6 +71,26 @@ vi.mock("../api", () => ({
     error: null,
   }),
   fetchIssueLabels: vi.fn().mockResolvedValue([]),
+  fetchIssueDetail: vi.fn().mockResolvedValue({
+    item: {
+      number: 42,
+      title: "Direct detail issue",
+      body: "Loaded directly",
+      state: "open",
+      html_url: "https://github.com/owner/ops/issues/42",
+      author: "octocat",
+      labels: [],
+      comments: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+      unread: false,
+      last_read_at: null,
+    },
+    comments: [],
+    repo: "owner/ops",
+    repo_slug: "ops",
+    repo_url: "https://github.com/owner/ops",
+  }),
   fetchProxmoxOverview: vi.fn().mockResolvedValue({
     nodes: [],
     guests: [],
@@ -273,5 +300,37 @@ describe("App auto-refresh loop", () => {
     await flushEffects();
 
     expect(vi.mocked(fetchTrackedIssueRepos).mock.calls.length).toBe(reposInitial + 1);
+  });
+
+  it("prioritizes direct issue detail route and defers background badges without loading inactive tabs", async () => {
+    window.history.replaceState(null, "", "/actions/ops/42");
+    render(<App />);
+    await flushEffects();
+
+    // Detail endpoint loads right away; list/labels/inactive tabs and badges wait
+    expect(vi.mocked(fetchIssueDetail)).toHaveBeenCalledWith(42, "ops");
+    expect(vi.mocked(fetchIssues)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchIssueLabels)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchProxmoxOverview)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchProxies)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchPortainerStacks)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchSecurityOverview)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchTrackedIssueRepos)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchPullRequests)).not.toHaveBeenCalled();
+
+    // After 350ms, lightweight nav badges load while heavy/inactive tabs stay uncalled
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    await flushEffects();
+
+    expect(vi.mocked(fetchTrackedIssueRepos)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetchPullRequests)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetchIssues)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchIssueLabels)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchProxmoxOverview)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchProxies)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchPortainerStacks)).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchSecurityOverview)).not.toHaveBeenCalled();
   });
 });

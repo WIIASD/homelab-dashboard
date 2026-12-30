@@ -310,3 +310,68 @@ async def test_github_client_assignees_normalization_and_filtering(tmp_path) -> 
     assert api_resp.json()["items"][0]["assignees"][0]["login"] == "alice"
 
     assert seen_assignees == [None, None, "alice", "none", "alice"]
+
+
+async def test_github_client_parallel_issue_detail_and_pooling() -> None:
+    import asyncio
+
+    issue_entered = asyncio.Event()
+    comments_entered = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/owner/ops/issues/42":
+            issue_entered.set()
+            await asyncio.wait_for(comments_entered.wait(), timeout=1.0)
+            return httpx.Response(
+                200,
+                json={
+                    "number": 42,
+                    "title": "Concurrent issue",
+                    "body": "Loaded in parallel",
+                    "state": "open",
+                    "html_url": "https://github.com/owner/ops/issues/42",
+                    "labels": [],
+                    "comments": 1,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-02T00:00:00Z",
+                },
+            )
+        if request.url.path == "/repos/owner/ops/issues/42/comments":
+            comments_entered.set()
+            await asyncio.wait_for(issue_entered.wait(), timeout=1.0)
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 7,
+                        "user": {"login": "bob"},
+                        "body": "Parallel comment",
+                        "html_url": "https://github.com/owner/ops/issues/42#issuecomment-7",
+                        "created_at": "2026-01-02T00:00:00Z",
+                        "updated_at": "2026-01-02T00:00:00Z",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    client = GitHubIssuesClient(
+        Settings(github_token="ghp_test", github_issues_repo="owner/ops"),
+        transport=httpx.MockTransport(handler),
+    )
+    item, comments = await client.get_issue_detail(42)
+    assert item.number == 42
+    assert item.title == "Concurrent issue"
+    assert len(comments) == 1
+    assert comments[0].body == "Parallel comment"
+
+    # Production mode (no custom transport) reuses pooled AsyncClient and closes cleanly
+    pooled = GitHubIssuesClient(
+        Settings(github_token="ghp_test", github_issues_repo="owner/ops")
+    )
+    async with pooled._client_scope() as c1:
+        async with pooled._client_scope() as c2:
+            assert c1 is c2
+            assert not c1.is_closed
+    await pooled.aclose()
+    assert c1.is_closed
+    assert pooled._pooled_client is None
