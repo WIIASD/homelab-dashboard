@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hmac
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -50,6 +52,15 @@ def create_app(
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
 
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            gh_client = getattr(app_instance.state, "github_client", None)
+            if gh_client is not None and hasattr(gh_client, "aclose"):
+                await gh_client.aclose()
+
     app = FastAPI(
         title="Homelab Dashboard API",
         version="0.2.0",
@@ -57,6 +68,7 @@ def create_app(
             "Searchable Nginx Proxy Manager directory, GitHub Issues action items, "
             "Proxmox server status, and Portainer container health/logs."
         ),
+        lifespan=lifespan,
     )
     app.state.settings = resolved_settings
     app.state.metadata_store = MetadataStore(resolved_settings.db_path)

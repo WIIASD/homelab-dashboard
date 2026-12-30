@@ -474,9 +474,18 @@ export function ActionItemsPage({
     }
   }, [detail, detailLoading, highlightedCommentId]);
 
+  const cachedItem = useMemo(
+    () =>
+      selectedIssueNumber === null
+        ? null
+        : (items.find((i) => i.number === selectedIssueNumber) ?? null),
+    [items, selectedIssueNumber],
+  );
+
   if (selectedIssueNumber !== null) {
-    const issue = detail?.item;
+    const issue = detail?.item ?? cachedItem;
     const isClosed = issue?.state === "closed";
+    const commentCount = detail ? detail.comments.length : (issue?.comments ?? 0);
 
     return (
       <div className="mx-auto max-w-4xl space-y-5">
@@ -532,12 +541,12 @@ export function ActionItemsPage({
           </div>
         </div>
 
-        {detailLoading ? (
+        {detailLoading && !issue ? (
           <div className="space-y-4">
             <div className="h-24 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
             <div className="h-52 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
           </div>
-        ) : detailError ? (
+        ) : detailError && !issue ? (
           <StatusBanner tone="warning" title="Could not load action item" message={detailError} />
         ) : issue ? (
           <>
@@ -579,8 +588,8 @@ export function ActionItemsPage({
                   {" · "}
                   updated {relativeTime(issue.updated_at)}
                   {" · "}
-                  {detail?.comments.length ?? 0} comment
-                  {(detail?.comments.length ?? 0) === 1 ? "" : "s"}
+                  {commentCount} comment
+                  {commentCount === 1 ? "" : "s"}
                 </span>
               </div>
 
@@ -666,10 +675,21 @@ export function ActionItemsPage({
             <section className="space-y-3">
               <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-300">
                 <MessageSquare className="h-4 w-4 text-slate-400" />
-                Comments ({detail?.comments.length ?? 0})
+                Comments ({commentCount})
               </h3>
 
-              {detail && detail.comments.length > 0 ? (
+              {detailLoading && !detail ? (
+                <div aria-label="Loading comments" className="space-y-3">
+                  <div className="h-24 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/45" />
+                  <div className="h-20 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/35" />
+                </div>
+              ) : detailError && !detail ? (
+                <StatusBanner
+                  tone="warning"
+                  title="Could not load comments"
+                  message={detailError}
+                />
+              ) : detail && detail.comments.length > 0 ? (
                 detail.comments.map((comment) => {
                   const isHighlighted = highlightedCommentId === comment.id;
                   const showNewDivider = firstUnreadCommentId === comment.id;

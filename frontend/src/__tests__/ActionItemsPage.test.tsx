@@ -768,4 +768,75 @@ describe("ActionItemsPage", () => {
     );
     expect(onToggleRepoNotifications).toHaveBeenLastCalledWith("secret-lab", true);
   });
+
+  it("renders cached issue header and body immediately while comments load", async () => {
+    let resolveDetail!: (value: Awaited<ReturnType<typeof fetchIssueDetail>>) => void;
+    vi.mocked(fetchIssueDetail).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetail = resolve;
+        }),
+    );
+
+    const cachedList: ActionItem[] = [
+      {
+        ...sampleIssues[0],
+        number: 42,
+        title: "Cached instant issue",
+        body: "Already loaded body markdown.",
+        comments: 1,
+      },
+    ];
+
+    render(
+      <ActionItemsPage
+        items={cachedList}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/ops"
+        repoUrl="https://github.com/owner/ops"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={42}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    // Header, body, and comments placeholder appear immediately before fetchIssueDetail resolves
+    expect(screen.getByText("Cached instant issue")).toBeInTheDocument();
+    expect(screen.getByText("Already loaded body markdown.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Loading comments")).toBeInTheDocument();
+
+    resolveDetail({
+      item: {
+        ...cachedList[0],
+        unread: false,
+      },
+      comments: [
+        {
+          id: 500,
+          author: "reviewer",
+          body: "Freshly loaded comment body.",
+          html_url: "https://github.com/owner/ops/issues/42#issuecomment-500",
+          created_at: "2026-01-02T03:00:00Z",
+          updated_at: "2026-01-02T03:00:00Z",
+        },
+      ],
+      repo: "owner/ops",
+      repo_url: "https://github.com/owner/ops",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Freshly loaded comment body.")).toBeInTheDocument();
+    });
+    expect(screen.queryByLabelText("Loading comments")).not.toBeInTheDocument();
+  });
 });

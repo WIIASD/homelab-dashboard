@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -308,6 +310,8 @@ class GitHubIssuesClient:
     ) -> None:
         self.settings = settings
         self._transport = transport
+        self._pooled_client: httpx.AsyncClient | None = None
+        self._pooled_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def repo_url(self) -> str | None:
@@ -341,6 +345,31 @@ class GitHubIssuesClient:
 
     def _build_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=10.0, transport=self._transport)
+
+    @asynccontextmanager
+    async def _client_scope(self) -> AsyncIterator[httpx.AsyncClient]:
+        if self._transport is not None:
+            async with self._build_client() as client:
+                yield client
+            return
+        running_loop = asyncio.get_running_loop()
+        if (
+            self._pooled_client is None
+            or self._pooled_client.is_closed
+            or self._pooled_loop is not running_loop
+        ):
+            self._pooled_client = httpx.AsyncClient(
+                timeout=10.0,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+            self._pooled_loop = running_loop
+        yield self._pooled_client
+
+    async def aclose(self) -> None:
+        if self._pooled_client is not None and not self._pooled_client.is_closed:
+            await self._pooled_client.aclose()
+        self._pooled_client = None
+        self._pooled_loop = None
 
     def _handle_error_status(
         self, resp: httpx.Response, repo: str, not_found_msg: str = ""
@@ -387,7 +416,7 @@ class GitHubIssuesClient:
         if assignee and assignee.strip():
             params["assignee"] = assignee.strip()
 
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}/issues",
@@ -425,45 +454,53 @@ class GitHubIssuesClient:
         self, number: int, repo: str | None = None
     ) -> tuple[ActionItem, list[IssueComment]]:
         token, target_repo = self._ensure_configured(repo)
-        async with self._build_client() as client:
+        headers = self._headers(token)
+
+        async def _fetch_issue(client: httpx.AsyncClient) -> httpx.Response:
             try:
-                resp = await client.get(
+                return await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}/issues/{number}",
-                    headers=self._headers(token),
+                    headers=headers,
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
-            self._handle_error_status(
-                resp, target_repo, not_found_msg=f"Issue #{number} not found in '{target_repo}'"
-            )
-            raw_issue = resp.json()
-            if not isinstance(raw_issue, dict) or "pull_request" in raw_issue:
-                raise GitHubClientError(
-                    f"Issue #{number} not found in '{target_repo}'", status_code=404
-                )
-
-            comments: list[IssueComment] = []
+        async def _fetch_comments(client: httpx.AsyncClient) -> list[IssueComment]:
             try:
                 c_resp = await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}/issues/{number}/comments",
                     params={"per_page": 100},
-                    headers=self._headers(token),
+                    headers=headers,
                 )
-                if c_resp.status_code == 200:
-                    raw_comments = c_resp.json()
-                    if isinstance(raw_comments, list):
-                        comments = [
-                            _normalize_comment(c) for c in raw_comments if isinstance(c, dict)
-                        ]
+                if c_resp.status_code != 200:
+                    return []
+                raw_comments = c_resp.json()
+                if not isinstance(raw_comments, list):
+                    return []
+                return [_normalize_comment(c) for c in raw_comments if isinstance(c, dict)]
             except (httpx.HTTPError, ValueError):
-                comments = []
+                return []
+
+        async with self._client_scope() as client:
+            resp, comments = await asyncio.gather(
+                _fetch_issue(client),
+                _fetch_comments(client),
+            )
+
+        self._handle_error_status(
+            resp, target_repo, not_found_msg=f"Issue #{number} not found in '{target_repo}'"
+        )
+        raw_issue = resp.json()
+        if not isinstance(raw_issue, dict) or "pull_request" in raw_issue:
+            raise GitHubClientError(
+                f"Issue #{number} not found in '{target_repo}'", status_code=404
+            )
 
         return _normalize_issue(raw_issue), comments
 
     async def list_labels(self, repo: str | None = None) -> list[IssueLabel]:
         token, target_repo = self._ensure_configured(repo)
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}/labels",
@@ -491,7 +528,7 @@ class GitHubIssuesClient:
         if labels:
             payload["labels"] = labels
 
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.post(
                     f"{self.settings.github_api_url}/repos/{target_repo}/issues",
@@ -524,7 +561,7 @@ class GitHubIssuesClient:
         if labels is not None:
             payload["labels"] = labels
 
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.patch(
                     f"{self.settings.github_api_url}/repos/{target_repo}/issues/{number}",
@@ -539,7 +576,7 @@ class GitHubIssuesClient:
 
     async def get_repo_info(self, repo: str) -> dict[str, Any]:
         token, target_repo = self._ensure_configured(repo)
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}",
@@ -557,7 +594,7 @@ class GitHubIssuesClient:
     async def list_accessible_repos(self) -> list[dict[str, Any]]:
         if not self.settings.github_token:
             raise GitHubClientError("GitHub token is not configured", status_code=503)
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.get(
                     f"{self.settings.github_api_url}/user/repos",
@@ -589,7 +626,7 @@ class GitHubIssuesClient:
             "sort": "updated",
             "direction": "desc",
         }
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             try:
                 resp = await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}/pulls",
@@ -656,7 +693,7 @@ class GitHubIssuesClient:
             except (httpx.HTTPError, ValueError):
                 return []
 
-        async with self._build_client() as client:
+        async with self._client_scope() as client:
             check_runs, workflow_runs = await asyncio.gather(
                 _fetch_check_runs(client),
                 _fetch_workflow_runs(client),
@@ -672,60 +709,62 @@ class GitHubIssuesClient:
         repo_label: str,
     ) -> PullRequestDetailResponse:
         token, target_repo = self._ensure_configured(repo)
-        async with self._build_client() as client:
+        headers = self._headers(token)
+
+        async def _fetch_pr(client: httpx.AsyncClient) -> httpx.Response:
             try:
-                resp = await client.get(
+                return await client.get(
                     f"{self.settings.github_api_url}/repos/{target_repo}/pulls/{number}",
-                    headers=self._headers(token),
+                    headers=headers,
                 )
             except httpx.HTTPError as exc:
                 raise GitHubClientError("Unable to reach GitHub API", status_code=502) from exc
 
-            self._handle_error_status(
-                resp,
-                target_repo,
-                not_found_msg=f"Pull request #{number} not found in '{target_repo}'",
-            )
-            raw_pr = resp.json()
-            if not isinstance(raw_pr, dict) or raw_pr.get("number") is None:
-                raise GitHubClientError(
-                    f"Pull request #{number} not found in '{target_repo}'", status_code=404
+        async def _fetch_list(client: httpx.AsyncClient, path: str) -> list[dict[str, Any]]:
+            try:
+                sub = await client.get(
+                    f"{self.settings.github_api_url}{path}",
+                    params={"per_page": 100},
+                    headers=headers,
                 )
-
-            resolved_url = self.repo_url_for(target_repo) or f"https://github.com/{target_repo}"
-            pr_item = _normalize_pull_request(
-                raw_pr,
-                repo=target_repo,
-                repo_slug=repo_slug,
-                repo_label=repo_label,
-                repo_url=resolved_url,
-            )
-
-            async def _fetch_list(path: str) -> list[dict[str, Any]]:
-                try:
-                    sub = await client.get(
-                        f"{self.settings.github_api_url}{path}",
-                        params={"per_page": 100},
-                        headers=self._headers(token),
-                    )
-                    if sub.status_code != 200:
-                        return []
-                    data = sub.json()
-                    if not isinstance(data, list):
-                        return []
-                    return [d for d in data if isinstance(d, dict)]
-                except (httpx.HTTPError, ValueError):
+                if sub.status_code != 200:
                     return []
+                data = sub.json()
+                if not isinstance(data, list):
+                    return []
+                return [d for d in data if isinstance(d, dict)]
+            except (httpx.HTTPError, ValueError):
+                return []
 
-            checks, raw_files, raw_comments, raw_reviews, raw_review_comments = (
-                await asyncio.gather(
-                    self.get_commit_checks(target_repo, pr_item.head_sha),
-                    _fetch_list(f"/repos/{target_repo}/pulls/{number}/files"),
-                    _fetch_list(f"/repos/{target_repo}/issues/{number}/comments"),
-                    _fetch_list(f"/repos/{target_repo}/pulls/{number}/reviews"),
-                    _fetch_list(f"/repos/{target_repo}/pulls/{number}/comments"),
-                )
+        async with self._client_scope() as client:
+            resp, raw_files, raw_comments, raw_reviews, raw_review_comments = await asyncio.gather(
+                _fetch_pr(client),
+                _fetch_list(client, f"/repos/{target_repo}/pulls/{number}/files"),
+                _fetch_list(client, f"/repos/{target_repo}/issues/{number}/comments"),
+                _fetch_list(client, f"/repos/{target_repo}/pulls/{number}/reviews"),
+                _fetch_list(client, f"/repos/{target_repo}/pulls/{number}/comments"),
             )
+
+        self._handle_error_status(
+            resp,
+            target_repo,
+            not_found_msg=f"Pull request #{number} not found in '{target_repo}'",
+        )
+        raw_pr = resp.json()
+        if not isinstance(raw_pr, dict) or raw_pr.get("number") is None:
+            raise GitHubClientError(
+                f"Pull request #{number} not found in '{target_repo}'", status_code=404
+            )
+
+        resolved_url = self.repo_url_for(target_repo) or f"https://github.com/{target_repo}"
+        pr_item = _normalize_pull_request(
+            raw_pr,
+            repo=target_repo,
+            repo_slug=repo_slug,
+            repo_label=repo_label,
+            repo_url=resolved_url,
+        )
+        checks = await self.get_commit_checks(target_repo, pr_item.head_sha)
 
         pr_item = pr_item.model_copy(update={"checks": checks})
 
