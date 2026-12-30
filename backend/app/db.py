@@ -4,6 +4,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from app.models import (
     ActionItem,
@@ -15,7 +16,7 @@ from app.models import (
 )
 
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_RESERVED_SLUGS = {"repos", "labels", "new", "all", "mark-all-read"}
+_RESERVED_SLUGS = {"repos", "labels", "new", "all", "mark-all-read", "order"}
 
 
 def _utc_now_iso() -> str:
@@ -336,7 +337,7 @@ class MetadataStore:
                 SELECT slug, full_name, label, is_default, sort_order,
                        notifications_enabled, created_at
                 FROM tracked_issue_repos
-                ORDER BY is_default DESC, sort_order ASC, LOWER(label) ASC
+                ORDER BY sort_order ASC, is_default DESC, LOWER(label) ASC
                 """
             ).fetchall()
         return [self._row_to_repo(r) for r in rows]
@@ -454,6 +455,43 @@ class MetadataStore:
                 (row["slug"],),
             ).fetchone()
         return self._row_to_repo(updated) if updated is not None else None
+
+    def reorder_tracked_repos(self, slugs: list[str]) -> list[TrackedIssueRepo]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT slug, full_name
+                FROM tracked_issue_repos
+                ORDER BY sort_order ASC, is_default DESC, LOWER(label) ASC
+                """
+            ).fetchall()
+            by_lower = {str(r["slug"]).lower(): str(r["slug"]) for r in rows}
+            ordered: list[str] = []
+            seen: set[str] = set()
+            for raw in slugs:
+                cleaned = raw.strip()
+                if not cleaned:
+                    continue
+                canonical = by_lower.get(cleaned.lower())
+                if canonical is None:
+                    raise ValueError(f"Unknown tracked repository slug '{cleaned}'")
+                if canonical not in seen:
+                    seen.add(canonical)
+                    ordered.append(canonical)
+            if not ordered:
+                raise ValueError("At least one valid repository slug is required")
+            for row in rows:
+                canonical = str(row["slug"])
+                if canonical not in seen:
+                    seen.add(canonical)
+                    ordered.append(canonical)
+            for idx, canonical in enumerate(ordered):
+                conn.execute(
+                    "UPDATE tracked_issue_repos SET sort_order = ? WHERE slug = ?",
+                    (idx, canonical),
+                )
+            conn.commit()
+        return self.list_tracked_repos()
 
     def remove_tracked_repo(self, slug: str) -> bool:
         with self._connect() as conn:
@@ -842,6 +880,52 @@ class MetadataStore:
                 )
             conn.commit()
         return watermark_iso
+
+    def sync_external_read(
+        self,
+        kind: Literal["issue", "pr"],
+        repo: str,
+        number: int,
+        read_at: str | None,
+    ) -> bool:
+        incoming_dt = _parse_iso_utc(read_at)
+        if incoming_dt is None:
+            return False
+        if kind == "issue":
+            table = "issue_read_state"
+            num_col = "issue_number"
+        elif kind == "pr":
+            table = "pr_read_state"
+            num_col = "pr_number"
+        else:
+            raise ValueError(f"Unsupported read-state kind '{kind}'")
+
+        repo_key = repo.strip().lower()
+        incoming_iso = incoming_dt.isoformat()
+        with self._connect() as conn:
+            existing = conn.execute(
+                f"SELECT last_read_at, forced_unread FROM {table} "
+                f"WHERE repo = ? AND {num_col} = ?",
+                (repo_key, number),
+            ).fetchone()
+            if existing is not None:
+                existing_dt = _parse_iso_utc(
+                    str(existing["last_read_at"]) if existing["last_read_at"] else None
+                )
+                if existing_dt is not None and incoming_dt <= existing_dt:
+                    return False
+            conn.execute(
+                f"""
+                INSERT INTO {table} (repo, {num_col}, last_read_at, forced_unread)
+                VALUES (?, ?, ?, 0)
+                ON CONFLICT(repo, {num_col}) DO UPDATE SET
+                    last_read_at = excluded.last_read_at,
+                    forced_unread = 0
+                """,
+                (repo_key, number, incoming_iso),
+            )
+            conn.commit()
+        return True
 
 
 def _clean_optional(value: str | None) -> str | None:

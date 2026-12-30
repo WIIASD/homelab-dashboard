@@ -174,6 +174,7 @@ class IssueReadStateResponse(BaseModel):
     number: int
     unread: bool
     last_read_at: str | None = None
+    github_synced: bool = False
 
 
 class MarkAllReadRequest(BaseModel):
@@ -183,6 +184,7 @@ class MarkAllReadRequest(BaseModel):
 class MarkAllReadResponse(BaseModel):
     repo: str
     read_all_before: str
+    github_synced: bool = False
 
 
 class TrackedIssueRepo(BaseModel):
@@ -197,6 +199,10 @@ class TrackedIssueRepo(BaseModel):
 
 class UpdateTrackedRepoRequest(BaseModel):
     notifications_enabled: bool
+
+
+class ReorderTrackedReposRequest(BaseModel):
+    slugs: list[str] = Field(..., min_length=1)
 
 
 class TrackedIssueRepoStatus(TrackedIssueRepo):
@@ -736,6 +742,7 @@ class IntegrationStatus(BaseModel):
     base_url: str | None = None
     web_url: str | None = None
     repo: str | None = None
+    notifications_sync_configured: bool | None = None
 
 
 class HealthResponse(BaseModel):
@@ -1052,11 +1059,13 @@ class PullRequestReadStateResponse(BaseModel):
     number: int
     unread: bool
     last_read_at: str | None = None
+    github_synced: bool = False
 
 
 class PullRequestMarkAllReadResponse(BaseModel):
     repos: list[str]
     read_all_before: str
+    github_synced: bool = False
 
 
 class PullRequestFile(BaseModel):

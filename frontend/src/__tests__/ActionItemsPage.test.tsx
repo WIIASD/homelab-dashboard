@@ -839,4 +839,79 @@ describe("ActionItemsPage", () => {
     });
     expect(screen.queryByLabelText("Loading comments")).not.toBeInTheDocument();
   });
+
+  it("reorders repos, highlights index 0 as Opens first, and shows sync pill", async () => {
+    const user = userEvent.setup();
+    const onSelectRepo = vi.fn();
+    const onReorderRepos = vi.fn().mockResolvedValue(undefined);
+    const repos: TrackedIssueRepoStatus[] = [
+      {
+        slug: "primary-proj",
+        full_name: "owner/primary-proj",
+        label: "Primary",
+        is_default: false,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        repo_url: "https://github.com/owner/primary-proj",
+        is_private: false,
+        open_count: 5,
+        error: null,
+      },
+      {
+        slug: "ops",
+        full_name: "owner/ops",
+        label: "ops",
+        is_default: true,
+        sort_order: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        repo_url: "https://github.com/owner/ops",
+        is_private: true,
+        open_count: 1,
+        error: null,
+      },
+    ];
+
+    render(
+      <ActionItemsPage
+        items={sampleIssues}
+        labels={sampleLabels}
+        loading={false}
+        configured={true}
+        repo="owner/primary-proj"
+        repoUrl="https://github.com/owner/primary-proj"
+        error={null}
+        stateFilter="open"
+        selectedLabels={[]}
+        issueQuery=""
+        selectedIssueNumber={null}
+        trackedRepos={repos}
+        activeRepoSlug={null}
+        githubNotifSyncEnabled={true}
+        refreshing={false}
+        onSelectRepo={onSelectRepo}
+        onReorderRepos={onReorderRepos}
+        onStateFilterChange={vi.fn()}
+        onLabelsFilterChange={vi.fn()}
+        onIssueQueryChange={vi.fn()}
+        onSelectIssue={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("GitHub read sync")).toBeInTheDocument();
+    // Non-default repo at index 0 is active on /actions list view
+    expect(screen.getByRole("tab", { name: /Primary/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /ops/i })).toHaveAttribute("aria-selected", "false");
+
+    // Clicking non-index-0 is_default tab passes its explicit slug
+    await user.click(screen.getByRole("tab", { name: /ops/i }));
+    expect(onSelectRepo).toHaveBeenCalledWith("ops");
+
+    // Manage panel shows Opens first on index 0 and Move up/down controls
+    await user.click(screen.getByRole("button", { name: /Add Repo/i }));
+    expect(screen.getByText("Opens first")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move owner/primary-proj up" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Move owner/ops up" }));
+    expect(onReorderRepos).toHaveBeenCalledWith(["ops", "primary-proj"]);
+  });
 });

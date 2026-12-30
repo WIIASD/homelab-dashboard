@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bell,
   BellOff,
   CheckCheck,
   CheckCircle2,
   CircleDot,
   ExternalLink,
+  GripVertical,
   Lock,
   Mail,
   MailOpen,
@@ -73,6 +76,8 @@ interface ActionItemsPageProps {
   ) => void;
   onRepoMarkedAllRead?: (readAllBefore: string) => void;
   onToggleRepoNotifications?: (slug: string, enabled: boolean) => Promise<void> | void;
+  onReorderRepos?: (slugs: string[]) => Promise<void> | void;
+  githubNotifSyncEnabled?: boolean;
   onRefresh: () => void;
 }
 
@@ -125,6 +130,8 @@ export function ActionItemsPage({
   onIssueReadStateChange,
   onRepoMarkedAllRead,
   onToggleRepoNotifications,
+  onReorderRepos,
+  githubNotifSyncEnabled = false,
   onRefresh,
 }: ActionItemsPageProps) {
   const [detail, setDetail] = useState<ActionItemDetailResponse | null>(null);
@@ -148,14 +155,56 @@ export function ActionItemsPage({
   const [readBusyNumbers, setReadBusyNumbers] = useState<Set<number>>(() => new Set());
   const [notifBusySlugs, setNotifBusySlugs] = useState<Set<string>>(() => new Set());
   const [markAllBusy, setMarkAllBusy] = useState(false);
+  const [draggedSlug, setDraggedSlug] = useState<string | null>(null);
+  const [reorderBusy, setReorderBusy] = useState(false);
+
+  const defaultTabSlug =
+    selectedIssueNumber !== null
+      ? (trackedRepos.find((t) => t.is_default)?.slug ?? trackedRepos[0]?.slug ?? null)
+      : (trackedRepos[0]?.slug ?? null);
 
   const activeRepoEntry = useMemo(
     () =>
       trackedRepos.find((t) =>
-        activeRepoSlug === null ? t.is_default : t.slug === activeRepoSlug,
+        activeRepoSlug === null ? t.slug === defaultTabSlug : t.slug === activeRepoSlug,
       ) ?? null,
-    [trackedRepos, activeRepoSlug],
+    [trackedRepos, activeRepoSlug, defaultTabSlug],
   );
+
+  const handleMoveRepo = async (index: number, delta: -1 | 1) => {
+    if (!onReorderRepos || reorderBusy) return;
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= trackedRepos.length) return;
+    const nextSlugs = trackedRepos.map((r) => r.slug);
+    const [moved] = nextSlugs.splice(index, 1);
+    nextSlugs.splice(targetIdx, 0, moved);
+    setReorderBusy(true);
+    try {
+      await onReorderRepos(nextSlugs);
+    } finally {
+      setReorderBusy(false);
+    }
+  };
+
+  const handleDropRepo = async (targetSlug: string) => {
+    if (!onReorderRepos || reorderBusy || !draggedSlug || draggedSlug === targetSlug) {
+      setDraggedSlug(null);
+      return;
+    }
+    const nextSlugs = trackedRepos.map((r) => r.slug);
+    const fromIdx = nextSlugs.indexOf(draggedSlug);
+    const toIdx = nextSlugs.indexOf(targetSlug);
+    setDraggedSlug(null);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = nextSlugs.splice(fromIdx, 1);
+    nextSlugs.splice(toIdx, 0, moved);
+    setReorderBusy(true);
+    try {
+      await onReorderRepos(nextSlugs);
+    } finally {
+      setReorderBusy(false);
+    }
+  };
 
   const handleToggleNotif = async (slug: string, enabled: boolean) => {
     if (!onToggleRepoNotifications) return;
@@ -783,6 +832,15 @@ export function ActionItemsPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {githubNotifSyncEnabled && (
+            <span
+              title="Two-way GitHub notifications read sync active"
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              GitHub read sync
+            </span>
+          )}
           {activeRepoEntry && onToggleRepoNotifications && (
             <button
               type="button"
@@ -863,14 +921,14 @@ export function ActionItemsPage({
             >
               {trackedRepos.map((t) => {
                 const isActive =
-                  activeRepoSlug === null ? t.is_default : activeRepoSlug === t.slug;
+                  activeRepoSlug === null ? t.slug === defaultTabSlug : activeRepoSlug === t.slug;
                 return (
                   <button
                     key={t.slug}
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    onClick={() => onSelectRepo?.(t.is_default ? null : t.slug)}
+                    onClick={() => onSelectRepo?.(t.slug === trackedRepos[0]?.slug ? null : t.slug)}
                     className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                       isActive
                         ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-100"
@@ -1035,12 +1093,31 @@ export function ActionItemsPage({
                     Currently tracked ({trackedRepos.length})
                   </span>
                   <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
-                    {trackedRepos.map((t) => (
+                    {trackedRepos.map((t, idx) => (
                       <div
                         key={t.slug}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                        draggable={Boolean(onReorderRepos) && trackedRepos.length > 1 && !reorderBusy}
+                        onDragStart={() => setDraggedSlug(t.slug)}
+                        onDragOver={(e) => {
+                          if (onReorderRepos && draggedSlug && draggedSlug !== t.slug) {
+                            e.preventDefault();
+                          }
+                        }}
+                        onDrop={() => {
+                          void handleDropRepo(t.slug);
+                        }}
+                        onDragEnd={() => setDraggedSlug(null)}
+                        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition ${
+                          draggedSlug === t.slug ? "bg-indigo-500/10 opacity-70" : ""
+                        }`}
                       >
                         <div className="flex flex-wrap items-center gap-2">
+                          {onReorderRepos && trackedRepos.length > 1 && (
+                            <GripVertical
+                              className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-500"
+                              aria-hidden="true"
+                            />
+                          )}
                           <span className="font-medium text-slate-100">{t.label}</span>
                           <span className="font-mono text-[11px] text-slate-400">
                             {t.full_name}
@@ -1048,6 +1125,11 @@ export function ActionItemsPage({
                           {t.is_private !== null && (
                             <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
                               {t.is_private ? "Private" : "Public"}
+                            </span>
+                          )}
+                          {idx === 0 && trackedRepos.length > 1 && (
+                            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200">
+                              Opens first
                             </span>
                           )}
                           {t.is_default && (
@@ -1058,6 +1140,34 @@ export function ActionItemsPage({
                         </div>
 
                         <div className="flex items-center gap-1.5">
+                          {onReorderRepos && trackedRepos.length > 1 && (
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={idx === 0 || reorderBusy}
+                                aria-label={`Move ${t.full_name} up`}
+                                title="Move up"
+                                onClick={() => {
+                                  void handleMoveRepo(idx, -1);
+                                }}
+                                className="rounded-md border border-slate-700 p-1 text-slate-400 transition hover:border-indigo-500/50 hover:text-indigo-200 disabled:opacity-30"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === trackedRepos.length - 1 || reorderBusy}
+                                aria-label={`Move ${t.full_name} down`}
+                                title="Move down"
+                                onClick={() => {
+                                  void handleMoveRepo(idx, 1);
+                                }}
+                                className="rounded-md border border-slate-700 p-1 text-slate-400 transition hover:border-indigo-500/50 hover:text-indigo-200 disabled:opacity-30"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
                           {onToggleRepoNotifications && (
                             <button
                               type="button"

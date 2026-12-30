@@ -3,6 +3,7 @@ export interface IntegrationStatus {
   base_url?: string | null;
   web_url?: string | null;
   repo?: string | null;
+  notifications_sync_configured?: boolean | null;
 }
 
 export interface HealthResponse {
@@ -170,11 +171,13 @@ export interface IssueReadStateResponse {
   number: number;
   unread: boolean;
   last_read_at: string | null;
+  github_synced?: boolean;
 }
 
 export interface MarkAllReadResponse {
   repo: string;
   read_all_before: string;
+  github_synced?: boolean;
 }
 
 export interface TrackedIssueRepoStatus {
@@ -978,11 +981,13 @@ export interface PullRequestReadStateResponse {
   number: number;
   unread: boolean;
   last_read_at: string | null;
+  github_synced?: boolean;
 }
 
 export interface PullRequestMarkAllReadResponse {
   repos: string[];
   read_all_before: string;
+  github_synced?: boolean;
 }
 
 export interface PullRequestFile {

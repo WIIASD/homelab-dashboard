@@ -151,6 +151,7 @@ class Settings:
     npm_cache_ttl_seconds: int = 60
 
     github_token: str | None = None
+    github_notifications_token: str | None = None
     github_api_url: str = "https://api.github.com"
     github_issues_repo: str | None = None
     github_issues_repos: tuple[str, ...] = ()
@@ -217,6 +218,10 @@ class Settings:
         )
 
     @property
+    def github_notifications_configured(self) -> bool:
+        return bool(self.github_notifications_token)
+
+    @property
     def proxmox_configured(self) -> bool:
         return (
             bool(self.proxmox_url)
@@ -270,6 +275,7 @@ class Settings:
             "github": {
                 "configured": self.github_configured,
                 "repo": self.github_issues_repo,
+                "notifications_sync_configured": self.github_notifications_configured,
             },
             "proxmox": {
                 "configured": self.proxmox_configured,
@@ -302,6 +308,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     environ = os.environ if env is None else env
     npm_file_vars = parse_env_file(environ.get("NPM_ENV_FILE"))
     github_file_vars = parse_env_file(environ.get("GITHUB_ENV_FILE"))
+    github_notifications_file_vars = parse_env_file(environ.get("GITHUB_NOTIFICATIONS_ENV_FILE"))
     proxmox_file_vars = parse_env_file(environ.get("PROXMOX_ENV_FILE"))
     portainer_file_vars = parse_env_file(environ.get("PORTAINER_ENV_FILE"))
     truenas_file_vars = parse_env_file(environ.get("TRUENAS_ENV_FILE"))
@@ -311,6 +318,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 
     npm_sources: list[Mapping[str, str]] = [environ, npm_file_vars]
     github_sources: list[Mapping[str, str]] = [environ, github_file_vars]
+    github_notifications_sources: list[Mapping[str, str]] = [
+        environ,
+        github_notifications_file_vars,
+        github_file_vars,
+    ]
     proxmox_sources: list[Mapping[str, str]] = [environ, proxmox_file_vars]
     portainer_sources: list[Mapping[str, str]] = [environ, portainer_file_vars]
     truenas_sources: list[Mapping[str, str]] = [environ, truenas_file_vars]
@@ -332,6 +344,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     )
 
     github_token = _clean_secret(_first_value(github_sources, ("GITHUB_TOKEN", "GH_TOKEN")))
+    github_notifications_token = _clean_secret(
+        _first_value(
+            github_notifications_sources,
+            ("GITHUB_NOTIFICATIONS_TOKEN", "GH_NOTIFICATIONS_TOKEN"),
+        )
+    )
     github_api_url = (
         _first_value(github_sources, ("GITHUB_API_URL",)) or "https://api.github.com"
     ).rstrip("/")
@@ -481,6 +499,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         npm_verify_ssl=npm_verify_ssl,
         npm_cache_ttl_seconds=npm_cache_ttl_seconds,
         github_token=github_token,
+        github_notifications_token=github_notifications_token,
         github_api_url=github_api_url,
         github_issues_repo=github_issues_repo,
         github_issues_repos=github_issues_repos,

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
 from app.config import Settings
+
+if TYPE_CHECKING:
+    from app.db import MetadataStore
 from app.models import (
     ActionItem,
     IssueAssignee,
@@ -25,6 +29,7 @@ from app.models import (
 )
 
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_NOTIF_NUMBER_RE = re.compile(r"/(\d+)$")
 
 
 class GitHubClientError(Exception):
@@ -312,6 +317,10 @@ class GitHubIssuesClient:
         self._transport = transport
         self._pooled_client: httpx.AsyncClient | None = None
         self._pooled_loop: asyncio.AbstractEventLoop | None = None
+        self._notif_last_modified: str | None = None
+        self._notif_next_poll_at: float = 0.0
+        self._notif_threads: dict[tuple[str, str, int], tuple[str, bool]] = {}
+        self._notif_last_error: str | None = None
 
     @property
     def repo_url(self) -> str | None:
@@ -830,3 +839,192 @@ class GitHubIssuesClient:
             reviews=reviews,
             review_comments=review_comments,
         )
+
+    async def sync_notifications(
+        self,
+        store: MetadataStore,
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        token = self.settings.github_notifications_token
+        if not token:
+            return {"synced": False, "updated": 0, "error": None}
+
+        now = time.monotonic()
+        if not force and now < self._notif_next_poll_at:
+            return {"synced": False, "updated": 0, "error": self._notif_last_error}
+
+        headers = self._headers(token)
+        if self._notif_last_modified:
+            headers["If-Modified-Since"] = self._notif_last_modified
+
+        async with self._client_scope() as client:
+            try:
+                resp = await client.get(
+                    f"{self.settings.github_api_url}/notifications",
+                    params={"all": "true", "per_page": 100},
+                    headers=headers,
+                )
+            except httpx.HTTPError:
+                self._notif_last_error = "Unable to reach GitHub Notifications API"
+                self._notif_next_poll_at = time.monotonic() + 60
+                return {"synced": False, "updated": 0, "error": self._notif_last_error}
+
+        poll_header = resp.headers.get("X-Poll-Interval")
+        try:
+            poll_interval = int(poll_header) if poll_header else 60
+        except ValueError:
+            poll_interval = 60
+        poll_interval = max(30, min(poll_interval, 300))
+        self._notif_next_poll_at = time.monotonic() + poll_interval
+
+        if resp.status_code == 304:
+            self._notif_last_error = None
+            return {"synced": True, "updated": 0, "error": None}
+
+        if resp.status_code in (401, 403):
+            self._notif_last_error = (
+                f"GitHub Notifications API rejected access (HTTP {resp.status_code}). "
+                "Verify classic PAT notifications scope."
+            )
+            return {"synced": False, "updated": 0, "error": self._notif_last_error}
+
+        if resp.status_code >= 400:
+            self._notif_last_error = (
+                f"GitHub Notifications API request failed (HTTP {resp.status_code})"
+            )
+            return {"synced": False, "updated": 0, "error": self._notif_last_error}
+
+        try:
+            raw_items = resp.json()
+        except ValueError:
+            self._notif_last_error = "Unexpected response format from GitHub Notifications API"
+            return {"synced": False, "updated": 0, "error": self._notif_last_error}
+
+        if not isinstance(raw_items, list):
+            self._notif_last_error = "Unexpected response format from GitHub Notifications API"
+            return {"synced": False, "updated": 0, "error": self._notif_last_error}
+
+        last_modified = resp.headers.get("Last-Modified")
+        if last_modified:
+            self._notif_last_modified = last_modified
+
+        new_threads: dict[tuple[str, str, int], tuple[str, bool]] = {}
+        updated = 0
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            thread_id = str(item.get("id") or "").strip()
+            subject = item.get("subject") if isinstance(item.get("subject"), dict) else {}
+            subject_type = subject.get("type")
+            kind: Literal["issue", "pr"] | None = None
+            if subject_type == "Issue":
+                kind = "issue"
+            elif subject_type == "PullRequest":
+                kind = "pr"
+            if kind is None:
+                continue
+
+            subject_url = str(subject.get("url") or "")
+            num_match = _NOTIF_NUMBER_RE.search(subject_url)
+            repository = item.get("repository") if isinstance(item.get("repository"), dict) else {}
+            repo_full_name = str(repository.get("full_name") or "").strip()
+            if not thread_id or not num_match or not repo_full_name:
+                continue
+
+            number = int(num_match.group(1))
+            unread = bool(item.get("unread"))
+            new_threads[(repo_full_name.lower(), kind, number)] = (thread_id, unread)
+            if not unread:
+                read_at = str(item["last_read_at"]) if item.get("last_read_at") else None
+                if store.sync_external_read(kind, repo_full_name, number, read_at):
+                    updated += 1
+
+        self._notif_threads = new_threads
+        self._notif_last_error = None
+        return {"synced": True, "updated": updated, "error": None}
+
+    async def _patch_notification_thread(
+        self,
+        client: httpx.AsyncClient,
+        thread_id: str,
+    ) -> bool:
+        token = self.settings.github_notifications_token
+        if not token:
+            return False
+        try:
+            resp = await client.patch(
+                f"{self.settings.github_api_url}/notifications/threads/{thread_id}",
+                headers=self._headers(token),
+            )
+        except httpx.HTTPError:
+            self._notif_last_error = "Unable to reach GitHub Notifications API"
+            return False
+        if resp.status_code in (200, 204, 205):
+            return True
+        self._notif_last_error = (
+            f"GitHub Notifications API rejected thread update (HTTP {resp.status_code})"
+        )
+        return False
+
+    async def mark_notification_thread_read(
+        self,
+        store: MetadataStore,
+        *,
+        repo: str,
+        kind: Literal["issue", "pr"],
+        number: int,
+    ) -> bool:
+        if not self.settings.github_notifications_token:
+            return False
+        key = (repo.strip().lower(), kind, number)
+        if key not in self._notif_threads:
+            await self.sync_notifications(store, force=True)
+        entry = self._notif_threads.get(key)
+        if entry is None:
+            return False
+        thread_id, unread = entry
+        if not unread:
+            return False
+        async with self._client_scope() as client:
+            ok = await self._patch_notification_thread(client, thread_id)
+        if ok:
+            self._notif_threads[key] = (thread_id, False)
+        return ok
+
+    async def mark_repo_kind_notifications_read(
+        self,
+        store: MetadataStore,
+        *,
+        repos: list[str],
+        kind: Literal["issue", "pr"],
+    ) -> bool:
+        if not self.settings.github_notifications_token or not repos:
+            return False
+        await self.sync_notifications(store, force=True)
+        repo_set = {r.strip().lower() for r in repos if r.strip()}
+        targets = [
+            (key, thread_id)
+            for key, (thread_id, unread) in self._notif_threads.items()
+            if unread and key[0] in repo_set and key[1] == kind
+        ]
+        if not targets:
+            return False
+
+        sem = asyncio.Semaphore(6)
+        synced_any = False
+        async with self._client_scope() as client:
+
+            async def _mark_one(
+                key: tuple[str, str, int], thread_id: str
+            ) -> tuple[tuple[str, str, int], str, bool]:
+                async with sem:
+                    ok = await self._patch_notification_thread(client, thread_id)
+                    return key, thread_id, ok
+
+            results = await asyncio.gather(*[_mark_one(k, tid) for k, tid in targets])
+        for key, thread_id, ok in results:
+            if ok:
+                self._notif_threads[key] = (thread_id, False)
+                synced_any = True
+        return synced_any
