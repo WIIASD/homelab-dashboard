@@ -611,3 +611,45 @@ def test_repo_notifications_toggle_gates_cached_prs(tmp_path: Path) -> None:
     restored = client.get("/api/prs?state=open").json()
     assert restored["unread_count"] == 2
     assert {i["number"]: i["unread"] for i in restored["items"]} == {7: True, 8: True}
+
+
+def test_cached_prs_reflect_repo_reorder_immediately(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/pulls"):
+            return httpx.Response(200, json=[])
+        if request.url.path.startswith("/repos/owner/") and request.url.path.endswith("/issues"):
+            return httpx.Response(200, json=[])
+        if request.url.path.startswith("/repos/owner/"):
+            name = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200, json={"full_name": f"owner/{name}", "private": False, "open_issues_count": 0}
+            )
+        return httpx.Response(404)
+
+    settings = Settings(
+        data_dir=tmp_path / "order-prs",
+        static_dir=tmp_path / "missing",
+        github_token="tok",
+        github_issues_repos=("owner/app", "owner/other"),
+    )
+    app = create_app(
+        settings=settings,
+        github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(handler)),
+    )
+    client = TestClient(app)
+
+    first = client.get("/api/prs?state=open").json()
+    assert [r["slug"] for r in first["repos"]] == ["app", "other"]
+    pull_calls_before = sum(1 for p in calls if p.endswith("/pulls"))
+
+    assert (
+        client.put("/api/issues/repos/order", json={"slugs": ["other", "app"]}).status_code == 200
+    )
+
+    cached = client.get("/api/prs?state=open").json()
+    assert cached["cached"] is True
+    assert [r["slug"] for r in cached["repos"]] == ["other", "app"]
+    assert sum(1 for p in calls if p.endswith("/pulls")) == pull_calls_before

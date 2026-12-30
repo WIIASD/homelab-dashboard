@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Bell,
   BellOff,
   CheckCheck,
@@ -16,6 +18,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  GripVertical,
   Lock,
   Mail,
   MailOpen,
@@ -64,10 +67,13 @@ interface PullRequestsPageProps {
   ) => void;
   onPrsMarkedAllRead?: (repoSlug: string | null, readAllBefore: string) => void;
   onToggleRepoNotifications?: (slug: string, enabled: boolean) => Promise<void> | void;
+  onReorderRepos?: (slugs: string[]) => Promise<void> | void;
+  githubNotifSyncEnabled?: boolean;
   onRefresh: () => void;
 }
 
 type DraftFilter = "all" | "ready" | "draft";
+type PrSortKey = "updated_desc" | "repo_order" | "unread_first";
 type DetailTab = "conversation" | "files";
 
 function relativeTime(iso: string): string {
@@ -224,12 +230,17 @@ export function PullRequestsPage({
   onPrReadStateChange,
   onPrsMarkedAllRead,
   onToggleRepoNotifications,
+  onReorderRepos,
+  githubNotifSyncEnabled = false,
   onRefresh,
 }: PullRequestsPageProps) {
   const [draftFilter, setDraftFilter] = useState<DraftFilter>("all");
+  const [sortBy, setSortBy] = useState<PrSortKey>("updated_desc");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [notifPanelOpen, setNotifPanelOpen] = useState(false);
   const [notifBusySlugs, setNotifBusySlugs] = useState<Set<string>>(() => new Set());
+  const [draggedSlug, setDraggedSlug] = useState<string | null>(null);
+  const [reorderBusy, setReorderBusy] = useState(false);
   const [detail, setDetail] = useState<PullRequestDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -456,6 +467,41 @@ export function PullRequestsPage({
     }
   };
 
+  const handleMoveRepo = async (index: number, delta: -1 | 1) => {
+    if (!onReorderRepos || reorderBusy) return;
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= trackedRepos.length) return;
+    const nextSlugs = trackedRepos.map((r) => r.slug);
+    const [moved] = nextSlugs.splice(index, 1);
+    nextSlugs.splice(targetIdx, 0, moved);
+    setReorderBusy(true);
+    try {
+      await onReorderRepos(nextSlugs);
+    } finally {
+      setReorderBusy(false);
+    }
+  };
+
+  const handleDropRepo = async (targetSlug: string) => {
+    if (!onReorderRepos || reorderBusy || !draggedSlug || draggedSlug === targetSlug) {
+      setDraggedSlug(null);
+      return;
+    }
+    const nextSlugs = trackedRepos.map((r) => r.slug);
+    const fromIdx = nextSlugs.indexOf(draggedSlug);
+    const toIdx = nextSlugs.indexOf(targetSlug);
+    setDraggedSlug(null);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = nextSlugs.splice(fromIdx, 1);
+    nextSlugs.splice(toIdx, 0, moved);
+    setReorderBusy(true);
+    try {
+      await onReorderRepos(nextSlugs);
+    } finally {
+      setReorderBusy(false);
+    }
+  };
+
   const repoPills = useMemo(() => {
     if (trackedRepos.length > 0) {
       return trackedRepos.map((r) => ({
@@ -485,7 +531,7 @@ export function PullRequestsPage({
   const filteredItems = useMemo(() => {
     if (!data) return [];
     const needle = prQuery.trim().toLowerCase();
-    return data.items.filter((pr) => {
+    const filtered = data.items.filter((pr) => {
       if (unreadOnly && !pr.unread) return false;
       if (draftFilter === "draft" && !pr.draft) return false;
       if (draftFilter === "ready" && pr.draft) return false;
@@ -504,7 +550,28 @@ export function PullRequestsPage({
         .toLowerCase();
       return hay.includes(needle);
     });
-  }, [data, draftFilter, unreadOnly, prQuery]);
+    const repoOrderMap = new Map<string, number>();
+    const orderSource = trackedRepos.length > 0 ? trackedRepos : data.repos;
+    orderSource.forEach((r, idx) => repoOrderMap.set(r.slug, idx));
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      const aMs = Date.parse(a.updated_at);
+      const bMs = Date.parse(b.updated_at);
+      const updatedDiff = (Number.isNaN(bMs) ? 0 : bMs) - (Number.isNaN(aMs) ? 0 : aMs);
+      const tieBreak = updatedDiff !== 0 ? updatedDiff : b.number - a.number;
+      if (sortBy === "repo_order") {
+        const orderDiff =
+          (repoOrderMap.get(a.repo_slug) ?? 999) - (repoOrderMap.get(b.repo_slug) ?? 999);
+        return orderDiff !== 0 ? orderDiff : tieBreak;
+      }
+      if (sortBy === "unread_first") {
+        const unreadDiff = Number(Boolean(b.unread)) - Number(Boolean(a.unread));
+        return unreadDiff !== 0 ? unreadDiff : tieBreak;
+      }
+      return tieBreak;
+    });
+    return sorted;
+  }, [data, draftFilter, unreadOnly, prQuery, sortBy, trackedRepos]);
 
   if (isDetailView) {
     const pr = detail?.item;
@@ -1086,8 +1153,17 @@ export function PullRequestsPage({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {trackedRepos.length > 0 && onToggleRepoNotifications && (
+        <div className="flex flex-wrap items-center gap-2">
+          {githubNotifSyncEnabled && (
+            <span
+              title="Two-way GitHub notifications read sync active"
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              GitHub read sync
+            </span>
+          )}
+          {trackedRepos.length > 0 && (onToggleRepoNotifications || onReorderRepos) && (
             <button
               type="button"
               aria-expanded={notifPanelOpen}
@@ -1123,65 +1199,125 @@ export function PullRequestsPage({
         </div>
       </div>
 
-      {notifPanelOpen && trackedRepos.length > 0 && onToggleRepoNotifications && (
-        <section
-          aria-label="Repository notification settings"
-          className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs"
-        >
-          <p className="text-[11px] font-medium text-slate-400">
-            Toggle unread notifications per repository (shared with Action Items)
-          </p>
-          <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
-            {trackedRepos.map((repo) => {
-              const enabled = repo.notifications_enabled !== false;
-              return (
-                <div
-                  key={repo.slug}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-slate-100">{repo.label}</span>
-                    <span className="font-mono text-[11px] text-slate-400">{repo.full_name}</span>
-                    {repo.is_private !== null && (
-                      <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
-                        {repo.is_private ? "Private" : "Public"}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={notifBusySlugs.has(repo.slug)}
-                    aria-pressed={enabled}
-                    aria-label={
-                      enabled
-                        ? `Mute notifications for ${repo.full_name}`
-                        : `Enable notifications for ${repo.full_name}`
-                    }
-                    onClick={() => handleToggleNotif(repo.slug, !enabled)}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-40 ${
-                      enabled
-                        ? "border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
-                        : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+      {notifPanelOpen &&
+        trackedRepos.length > 0 &&
+        (onToggleRepoNotifications || onReorderRepos) && (
+          <section
+            aria-label="Repository notification settings"
+            className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs"
+          >
+            <p className="text-[11px] font-medium text-slate-400">
+              Toggle unread notifications and reorder repositories (shared with Action Items)
+            </p>
+            <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60">
+              {trackedRepos.map((repo, idx) => {
+                const enabled = repo.notifications_enabled !== false;
+                return (
+                  <div
+                    key={repo.slug}
+                    draggable={Boolean(onReorderRepos) && trackedRepos.length > 1 && !reorderBusy}
+                    onDragStart={() => setDraggedSlug(repo.slug)}
+                    onDragOver={(e) => {
+                      if (onReorderRepos && draggedSlug && draggedSlug !== repo.slug) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={() => {
+                      void handleDropRepo(repo.slug);
+                    }}
+                    onDragEnd={() => setDraggedSlug(null)}
+                    className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition ${
+                      draggedSlug === repo.slug ? "bg-indigo-500/10 opacity-70" : ""
                     }`}
                   >
-                    {enabled ? (
-                      <>
-                        <Bell className="h-3 w-3" />
-                        Notifications on
-                      </>
-                    ) : (
-                      <>
-                        <BellOff className="h-3 w-3" />
-                        Muted
-                      </>
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onReorderRepos && trackedRepos.length > 1 && (
+                        <GripVertical
+                          className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-500"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="font-medium text-slate-100">{repo.label}</span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {repo.full_name}
+                      </span>
+                      {repo.is_private !== null && (
+                        <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
+                          {repo.is_private ? "Private" : "Public"}
+                        </span>
+                      )}
+                      {idx === 0 && trackedRepos.length > 1 && (
+                        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200">
+                          Opens first
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {onReorderRepos && trackedRepos.length > 1 && (
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0 || reorderBusy}
+                            aria-label={`Move ${repo.full_name} up`}
+                            title="Move up"
+                            onClick={() => {
+                              void handleMoveRepo(idx, -1);
+                            }}
+                            className="rounded-md border border-slate-700 p-1 text-slate-400 transition hover:border-indigo-500/50 hover:text-indigo-200 disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === trackedRepos.length - 1 || reorderBusy}
+                            aria-label={`Move ${repo.full_name} down`}
+                            title="Move down"
+                            onClick={() => {
+                              void handleMoveRepo(idx, 1);
+                            }}
+                            className="rounded-md border border-slate-700 p-1 text-slate-400 transition hover:border-indigo-500/50 hover:text-indigo-200 disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      {onToggleRepoNotifications && (
+                        <button
+                          type="button"
+                          disabled={notifBusySlugs.has(repo.slug)}
+                          aria-pressed={enabled}
+                          aria-label={
+                            enabled
+                              ? `Mute notifications for ${repo.full_name}`
+                              : `Enable notifications for ${repo.full_name}`
+                          }
+                          onClick={() => handleToggleNotif(repo.slug, !enabled)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-40 ${
+                            enabled
+                              ? "border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
+                              : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                          }`}
+                        >
+                          {enabled ? (
+                            <>
+                              <Bell className="h-3 w-3" />
+                              Notifications on
+                            </>
+                          ) : (
+                            <>
+                              <BellOff className="h-3 w-3" />
+                              Muted
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
       {/* Repo Pill Bar */}
       {repoPills.length > 0 && (
@@ -1342,6 +1478,16 @@ export function PullRequestsPage({
               Mark all read
             </button>
           )}
+          <select
+            aria-label="Sort pull requests"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as PrSortKey)}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="updated_desc">Recently updated</option>
+            <option value="repo_order">Repo order</option>
+            <option value="unread_first">Unread first</option>
+          </select>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input

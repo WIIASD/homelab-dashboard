@@ -241,3 +241,78 @@ def test_issues_repos_api_crud(tmp_path: Path) -> None:
 
         missing = client.delete("/api/issues/repos/app")
         assert missing.status_code == 404
+
+
+def test_reorder_tracked_repos_db_and_api(tmp_path: Path) -> None:
+    store = MetadataStore(tmp_path / "order.db")
+    store.seed_tracked_repos(("owner/ops", "owner/app", "owner/web"))
+    assert [r.slug for r in store.list_tracked_repos()] == ["ops", "app", "web"]
+    assert store.get_default_tracked_repo().slug == "ops"  # type: ignore[union-attr]
+
+    # Partial list moves specified slugs first and appends remaining in relative order
+    reordered = store.reorder_tracked_repos(["web"])
+    assert [r.slug for r in reordered] == ["web", "ops", "app"]
+    assert [r.sort_order for r in reordered] == [0, 1, 2]
+    # Canonical default stays pinned to is_default (ops)
+    assert store.get_default_tracked_repo().slug == "ops"  # type: ignore[union-attr]
+
+    with pytest.raises(ValueError):
+        store.reorder_tracked_repos(["nonexistent"])
+
+    def gh_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/repos/owner/") and request.url.path.endswith("/issues"):
+            return httpx.Response(200, json=[])
+        if request.url.path.startswith("/repos/owner/"):
+            name = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200, json={"full_name": f"owner/{name}", "private": False, "open_issues_count": 0}
+            )
+        return httpx.Response(404)
+
+    settings = Settings(
+        github_token="tok",
+        github_issues_repo="owner/ops",
+        github_issues_repos=("owner/ops", "owner/app", "owner/web"),
+        data_dir=tmp_path / "api",
+        static_dir=tmp_path / "missing",
+    )
+    app = create_app(
+        settings=settings,
+        github_client=GitHubIssuesClient(settings, transport=httpx.MockTransport(gh_handler)),
+    )
+    with TestClient(app) as client:
+        resp = client.put("/api/issues/repos/order", json={"slugs": ["app", "web", "ops"]})
+        assert resp.status_code == 200
+        assert [r["slug"] for r in resp.json()["items"]] == ["app", "web", "ops"]
+        assert [r["slug"] for r in client.get("/api/issues/repos").json()["items"]] == [
+            "app",
+            "web",
+            "ops",
+        ]
+        # Unknown slug returns 400
+        assert client.put("/api/issues/repos/order", json={"slugs": ["unknown"]}).status_code == 400
+        # Cross-origin CSRF returns 403
+        assert (
+            client.put(
+                "/api/issues/repos/order",
+                json={"slugs": ["ops", "app", "web"]},
+                headers={"Origin": "https://evil.example"},
+            ).status_code
+            == 403
+        )
+
+    ro_app = create_app(
+        settings=Settings(
+            github_token="tok",
+            github_issues_repo="owner/ops",
+            github_issues_repos=("owner/ops", "owner/app"),
+            data_dir=tmp_path / "ro",
+            static_dir=tmp_path / "missing",
+            read_only=True,
+        )
+    )
+    with TestClient(ro_app) as ro_client:
+        assert (
+            ro_client.put("/api/issues/repos/order", json={"slugs": ["app", "ops"]}).status_code
+            == 403
+        )

@@ -29,6 +29,7 @@ import {
   fetchTrackedIssueRepos,
   fetchWatchtowerStatus,
   logout,
+  reorderTrackedIssueRepos,
   setUnauthorizedHandler,
   updateProxyMetadata,
   updateTrackedIssueRepo,
@@ -249,8 +250,11 @@ export function App() {
     if (route.issueRepoSlug) {
       return trackedRepos.find((r) => r.slug === route.issueRepoSlug) ?? null;
     }
-    return trackedRepos.find((r) => r.is_default) ?? trackedRepos[0];
-  }, [trackedRepos, route.issueRepoSlug]);
+    if (route.issueNumber !== null) {
+      return trackedRepos.find((r) => r.is_default) ?? trackedRepos[0];
+    }
+    return trackedRepos[0];
+  }, [trackedRepos, route.issueRepoSlug, route.issueNumber]);
 
   const activeRepoParam =
     route.issueRepoSlug ?? (activeRepo && !activeRepo.is_default ? activeRepo.slug : null);
@@ -676,18 +680,25 @@ export function App() {
   const handleSelectRepo = (slug: string | null) => {
     setIssueLabels([]);
     setIssueQuery("");
-    if (!slug) {
+    if (!slug || slug === trackedRepos[0]?.slug) {
       navigate("/actions");
       return;
     }
-    const target = trackedRepos.find((r) => r.slug === slug);
-    navigate(target?.is_default ? "/actions" : `/actions/${encodeURIComponent(slug)}`);
+    navigate(`/actions/${encodeURIComponent(slug)}`);
   };
 
   const handleSelectIssue = (number: number | null) => {
+    if (number === null) {
+      if (!activeRepo || activeRepo.slug === trackedRepos[0]?.slug) {
+        navigate("/actions");
+      } else {
+        navigate(`/actions/${encodeURIComponent(activeRepo.slug)}`);
+      }
+      return;
+    }
     const isNonDefault = Boolean(activeRepo && !activeRepo.is_default);
     const base = isNonDefault ? `/actions/${encodeURIComponent(activeRepo!.slug)}` : "/actions";
-    navigate(number === null ? base : `${base}/${number}`);
+    navigate(`${base}/${number}`);
   };
 
   const handleSelectPrRepo = (slug: string | null) => {
@@ -864,6 +875,35 @@ export function App() {
       await Promise.allSettled(refreshes);
     },
     [activeRepo, activeRepoParam, loadIssues, loadPullRequests, loadGlobalPrBadges, prState, route.prRepoSlug],
+  );
+
+  const handleReorderTrackedRepos = useCallback(
+    async (slugs: string[]) => {
+      const prevRepos = trackedRepos;
+      const bySlug = new Map(trackedRepos.map((r) => [r.slug, r]));
+      const nextRepos = slugs
+        .map((s) => bySlug.get(s))
+        .filter((r): r is TrackedIssueRepoStatus => Boolean(r))
+        .map((r, idx) => ({ ...r, sort_order: idx }));
+      setTrackedRepos(nextRepos);
+      setPrsData((prev) => {
+        if (!prev) return prev;
+        const order = new Map(slugs.map((s, idx) => [s, idx]));
+        const sortedRepos = [...prev.repos].sort(
+          (a, b) => (order.get(a.slug) ?? 999) - (order.get(b.slug) ?? 999),
+        );
+        return { ...prev, repos: sortedRepos };
+      });
+      try {
+        const res = await reorderTrackedIssueRepos(slugs);
+        setTrackedRepos(res.items);
+        await loadPullRequests(false);
+      } catch {
+        setTrackedRepos(prevRepos);
+        await loadPullRequests(false);
+      }
+    },
+    [trackedRepos, loadPullRequests],
   );
 
   const unreadIssueCount = useMemo(() => {
@@ -1265,6 +1305,8 @@ export function App() {
             onIssueReadStateChange={handleIssueReadStateChange}
             onRepoMarkedAllRead={handleRepoMarkedAllRead}
             onToggleRepoNotifications={handleToggleRepoNotifications}
+            onReorderRepos={handleReorderTrackedRepos}
+            githubNotifSyncEnabled={Boolean(health?.github.notifications_sync_configured)}
             onRefresh={async () => {
               setRefreshing(true);
               await Promise.all([
@@ -1392,6 +1434,8 @@ export function App() {
             onPrReadStateChange={handlePrReadStateChange}
             onPrsMarkedAllRead={handlePrsMarkedAllRead}
             onToggleRepoNotifications={handleToggleRepoNotifications}
+            onReorderRepos={handleReorderTrackedRepos}
+            githubNotifSyncEnabled={Boolean(health?.github.notifications_sync_configured)}
             onRefresh={async () => {
               setRefreshing(true);
               await loadPullRequests(true);

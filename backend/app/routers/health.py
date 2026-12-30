@@ -19,6 +19,7 @@ async def get_health(request: Request) -> HealthResponse:
         github=IntegrationStatus(
             configured=settings.github_configured,
             repo=settings.github_issues_repo,
+            notifications_sync_configured=settings.github_notifications_configured,
         ),
         proxmox=IntegrationStatus(
             configured=settings.proxmox_configured,

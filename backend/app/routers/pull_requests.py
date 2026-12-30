@@ -90,6 +90,7 @@ def _annotate_pr_list(
     for pr in final_items:
         if pr.unread:
             unread_by_slug[pr.repo_slug] = unread_by_slug.get(pr.repo_slug, 0) + 1
+    repo_order = {entry.slug: idx for idx, entry in enumerate(tracked_repos)}
     updated_repos = [
         summary.model_copy(
             update={
@@ -99,6 +100,7 @@ def _annotate_pr_list(
         )
         for summary in response.repos
     ]
+    updated_repos.sort(key=lambda summary: repo_order.get(summary.slug, len(repo_order)))
     total_unread = sum(1 for pr in final_items if pr.unread)
     return response.model_copy(
         update={
@@ -243,6 +245,7 @@ async def list_pull_requests(
         )
         cache[cache_key] = (time.monotonic() + _PR_CACHE_TTL_SECONDS, base_response)
 
+    await github_client.sync_notifications(request.app.state.metadata_store, force=refresh)
     annotated_response = _annotate_pr_list(
         request.app.state.metadata_store, base_response, all_repos
     )
@@ -290,10 +293,16 @@ async def mark_all_pull_requests_read(
         targets = [entry.full_name for entry in all_repos]
 
     up_to = payload.up_to if payload is not None else None
-    read_all_before = request.app.state.metadata_store.mark_pr_repos_all_read(
-        targets, up_to=up_to
+    store = request.app.state.metadata_store
+    read_all_before = store.mark_pr_repos_all_read(targets, up_to=up_to)
+    github_synced = await request.app.state.github_client.mark_repo_kind_notifications_read(
+        store, repos=targets, kind="pr"
     )
-    return PullRequestMarkAllReadResponse(repos=targets, read_all_before=read_all_before)
+    return PullRequestMarkAllReadResponse(
+        repos=targets,
+        read_all_before=read_all_before,
+        github_synced=github_synced,
+    )
 
 
 @router.get("/{repo_slug}/{number}", response_model=PullRequestDetailResponse)
@@ -375,10 +384,14 @@ async def set_pull_request_read_state(
     last_read_at = store.mark_pr_read(
         matched.full_name, number, seen_updated_at=effective.seen_updated_at
     )
+    github_synced = await request.app.state.github_client.mark_notification_thread_read(
+        store, repo=matched.full_name, kind="pr", number=number
+    )
     return PullRequestReadStateResponse(
         repo=matched.full_name,
         repo_slug=matched.slug,
         number=number,
         unread=False,
         last_read_at=last_read_at,
+        github_synced=github_synced,
     )

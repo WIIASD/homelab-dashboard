@@ -300,6 +300,18 @@ export async function updateTrackedIssueRepo(
   return res.json();
 }
 
+export async function reorderTrackedIssueRepos(
+  slugs: string[],
+): Promise<TrackedRepoListResponse> {
+  const res = await apiFetch("/api/issues/repos/order", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slugs }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
 export async function removeTrackedIssueRepo(slug: string): Promise<void> {
   const res = await apiFetch(`/api/issues/repos/${encodeURIComponent(slug)}`, {
     method: "DELETE",

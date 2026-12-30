@@ -646,4 +646,52 @@ describe("PullRequestsPage", () => {
     );
     expect(onToggleRepoNotifications).toHaveBeenLastCalledWith("service", true);
   });
+
+  it("supports reordering repos in Notifications panel, sorting PRs, and sync pill", async () => {
+    const user = userEvent.setup();
+    const onReorderRepos = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <PullRequestsPage
+        data={SAMPLE_LIST}
+        loading={false}
+        error={null}
+        stateFilter="open"
+        prQuery=""
+        selectedRepoSlug={null}
+        selectedPrRepoSlug={null}
+        selectedPrNumber={null}
+        trackedRepos={[REPOS[1], REPOS[0]]}
+        githubNotifSyncEnabled={true}
+        refreshing={false}
+        onStateFilterChange={vi.fn()}
+        onPrQueryChange={vi.fn()}
+        onSelectRepo={vi.fn()}
+        onSelectPr={vi.fn()}
+        onReorderRepos={onReorderRepos}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("GitHub read sync")).toBeInTheDocument();
+
+    const getOrder = () =>
+      screen
+        .getAllByText(/^(Add unified PR view|WIP database index)$/)
+        .map((el) => el.textContent);
+
+    // Default updated_desc: #12 (2026-12-20) before #5 (2026-12-19)
+    expect(getOrder()).toEqual(["Add unified PR view", "WIP database index"]);
+
+    // Repo order puts service (#5) first
+    const sortSelect = screen.getByLabelText("Sort pull requests");
+    await user.selectOptions(sortSelect, "repo_order");
+    expect(getOrder()).toEqual(["WIP database index", "Add unified PR view"]);
+
+    // Reorder inside Notifications panel
+    await user.click(screen.getByRole("button", { name: /Notifications/i }));
+    expect(screen.getByText("Opens first")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Move owner/app up" }));
+    expect(onReorderRepos).toHaveBeenCalledWith(["app", "service"]);
+  });
 });

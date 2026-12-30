@@ -19,6 +19,7 @@ from app.models import (
     IssueReadStateResponse,
     MarkAllReadRequest,
     MarkAllReadResponse,
+    ReorderTrackedReposRequest,
     TrackedIssueRepo,
     TrackedIssueRepoStatus,
     TrackedRepoListResponse,
@@ -208,6 +209,7 @@ async def list_issues(
             error=str(exc),
         )
 
+    await github_client.sync_notifications(request.app.state.metadata_store, force=False)
     if _is_repo_notifications_enabled(request, target_repo):
         items = request.app.state.metadata_store.annotate_issues(target_repo, items)
         unread_count = sum(1 for item in items if item.unread)
@@ -261,6 +263,7 @@ async def list_tracked_repos(
             error="GitHub token is not configured.",
         )
 
+    await request.app.state.github_client.sync_notifications(store, force=refresh)
     enriched = await asyncio.gather(*[_enrich_repo(request, e, refresh=refresh) for e in entries])
     return TrackedRepoListResponse(items=list(enriched), configured=True, error=None)
 
@@ -331,6 +334,37 @@ async def add_tracked_repo(
     return await _enrich_repo(request, entry, refresh=True)
 
 
+@router.put("/repos/order", response_model=TrackedRepoListResponse)
+async def reorder_tracked_repos(
+    payload: ReorderTrackedReposRequest,
+    request: Request,
+) -> TrackedRepoListResponse:
+    store = request.app.state.metadata_store
+    try:
+        reordered = store.reorder_tracked_repos(payload.slugs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    settings = request.app.state.settings
+    if not settings.github_token:
+        return TrackedRepoListResponse(
+            items=[
+                TrackedIssueRepoStatus(
+                    **e.model_dump(),
+                    repo_url=f"https://github.com/{e.full_name}",
+                )
+                for e in reordered
+            ],
+            configured=False,
+            error="GitHub token is not configured.",
+        )
+
+    enriched = await asyncio.gather(
+        *[_enrich_repo(request, e, refresh=False) for e in reordered]
+    )
+    return TrackedRepoListResponse(items=list(enriched), configured=True, error=None)
+
+
 @router.patch("/repos/{slug}", response_model=TrackedIssueRepoStatus)
 async def update_tracked_repo(
     slug: str,
@@ -367,10 +401,16 @@ async def mark_all_issues_read(
             status_code=503, detail="GitHub Issues integration is not configured"
         )
     up_to = payload.up_to if payload is not None else None
-    read_all_before = request.app.state.metadata_store.mark_repo_all_read(
-        target_repo, up_to=up_to
+    store = request.app.state.metadata_store
+    read_all_before = store.mark_repo_all_read(target_repo, up_to=up_to)
+    github_synced = await request.app.state.github_client.mark_repo_kind_notifications_read(
+        store, repos=[target_repo], kind="issue"
     )
-    return MarkAllReadResponse(repo=target_repo, read_all_before=read_all_before)
+    return MarkAllReadResponse(
+        repo=target_repo,
+        read_all_before=read_all_before,
+        github_synced=github_synced,
+    )
 
 
 @router.get("/{number}", response_model=ActionItemDetailResponse)
@@ -423,11 +463,15 @@ async def set_issue_read_state(
     last_read_at = store.mark_issue_read(
         target_repo, number, seen_updated_at=effective.seen_updated_at
     )
+    github_synced = await request.app.state.github_client.mark_notification_thread_read(
+        store, repo=target_repo, kind="issue", number=number
+    )
     return IssueReadStateResponse(
         repo=target_repo,
         number=number,
         unread=False,
         last_read_at=last_read_at,
+        github_synced=github_synced,
     )
 
 
