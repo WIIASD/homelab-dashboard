@@ -269,7 +269,7 @@ describe("ActionItemsPage", () => {
     await user.click(screen.getByRole("tab", { name: /app/i }));
     expect(onSelectRepo).toHaveBeenCalledWith("app");
 
-    await user.click(screen.getByRole("button", { name: /Add Repo/i }));
+    await user.click(screen.getByRole("button", { name: /Manage Repos/i }));
     await waitFor(() => {
       expect(screen.getByText("owner/web")).toBeInTheDocument();
     });
@@ -762,7 +762,7 @@ describe("ActionItemsPage", () => {
     expect(onToggleRepoNotifications).toHaveBeenCalledWith("ops", false);
 
     // Manage panel toggle re-enables muted repo (secret-lab)
-    await user.click(screen.getByRole("button", { name: /Add Repo/i }));
+    await user.click(screen.getByRole("button", { name: /Manage Repos/i }));
     await user.click(
       screen.getByRole("button", { name: "Enable notifications for owner/secret-lab" }),
     );
@@ -908,7 +908,7 @@ describe("ActionItemsPage", () => {
     expect(onSelectRepo).toHaveBeenCalledWith("ops");
 
     // Manage panel shows Opens first on index 0 and Move up/down controls
-    await user.click(screen.getByRole("button", { name: /Add Repo/i }));
+    await user.click(screen.getByRole("button", { name: /Manage Repos/i }));
     expect(screen.getByText("Opens first")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move owner/primary-proj up" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Move owner/ops up" }));

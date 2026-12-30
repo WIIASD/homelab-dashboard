@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
   User,
   X,
@@ -978,6 +979,7 @@ export function ActionItemsPage({
                 setConfirmRemoveSlug(null);
               }}
               aria-expanded={manageOpen}
+              title="Add, reorder, or mute tracked repositories"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-indigo-500/50 hover:text-indigo-200"
             >
               {manageOpen ? (
@@ -987,8 +989,8 @@ export function ActionItemsPage({
                 </>
               ) : (
                 <>
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Repo
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Manage Repos
                 </>
               )}
             </button>

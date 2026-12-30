@@ -634,7 +634,7 @@ describe("PullRequestsPage", () => {
     );
 
     expect(screen.getByLabelText("Notifications muted")).toBeInTheDocument();
-    const notifBtn = screen.getByRole("button", { name: /Notifications/i });
+    const notifBtn = screen.getByRole("button", { name: /Repos & Notifications/i });
     expect(notifBtn).toHaveTextContent("1/2");
     await user.click(notifBtn);
 
@@ -689,7 +689,7 @@ describe("PullRequestsPage", () => {
     expect(getOrder()).toEqual(["WIP database index", "Add unified PR view"]);
 
     // Reorder inside Notifications panel
-    await user.click(screen.getByRole("button", { name: /Notifications/i }));
+    await user.click(screen.getByRole("button", { name: /Repos & Notifications/i }));
     expect(screen.getByText("Opens first")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Move owner/app up" }));
     expect(onReorderRepos).toHaveBeenCalledWith(["app", "service"]);
