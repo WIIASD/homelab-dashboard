@@ -43,6 +43,9 @@ _BOILERPLATE_JOURNAL_PATTERNS = (
     re.compile(r"^Finished\s+"),
     re.compile(r"^Stopping\s+"),
     re.compile(r"^Stopped\s+"),
+    re.compile(r"^Failed to start\s+"),
+    re.compile(r"^[^:\s]+\.(?:service|timer): Main process exited,"),
+    re.compile(r"^[^:\s]+\.(?:service|timer): Failed with result "),
     re.compile(r"^Deactivated successfully\.?$"),
     re.compile(r"^Consumed\s+.+\s+CPU time\.?$"),
 )

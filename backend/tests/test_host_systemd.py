@@ -73,6 +73,9 @@ def test_collector_helpers_schedule_timestamps_and_redaction() -> None:
         [
             "Starting Example job...",
             "Failed with Bearer super-secret-token-123 at endpoint",
+            "example.service: Main process exited, code=exited, status=1/FAILURE",
+            "example.service: Failed with result 'exit-code'.",
+            "Failed to start Example job.",
             "Finished Example job.",
             "Stopped Example job.",
         ]
@@ -80,7 +83,7 @@ def test_collector_helpers_schedule_timestamps_and_redaction() -> None:
     extracted = extract_journal_error(journal)
     assert extracted is not None
     assert "super-secret-token-123" not in extracted
-    assert "[redacted]" in extracted
+    assert "Bearer [redacted]" in extracted
 
 
 def test_collector_classification_and_atomic_write(tmp_path: Path) -> None:
