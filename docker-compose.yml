@@ -25,6 +25,9 @@ services:
       - TRUENAS_PROXMOX_VMID=${TRUENAS_PROXMOX_VMID:-}
       - HOST_PROC_MEMINFO_PATH=/host/proc/meminfo
       - HOST_PROXMOX_VMID=${HOST_PROXMOX_VMID:-}
+      # Optional host systemd status snapshot (read-only directory mount):
+      # - HOST_SYSTEMD_STATUS_PATH=/host/systemd/status.json
+      # - HOST_SYSTEMD_STALE_SECONDS=300
       # Optional authentication & read-only mode:
       # - DASHBOARD_AUTH_ENV_FILE=/run/secrets/dashboard-auth.env
       # - DASHBOARD_READ_ONLY=false
@@ -32,6 +35,7 @@ services:
     volumes:
       - ./data:/data
       - /proc/meminfo:/host/proc/meminfo:ro
+      # - ${HOST_SYSTEMD_DIR:-./systemd-status}:/host/systemd:ro
       - ${NPM_ENV_PATH:-./npm.env}:/run/secrets/npm.env:ro
       - ${GITHUB_ENV_PATH:-./github.env}:/run/secrets/github.env:ro
       # - ${GITHUB_NOTIFICATIONS_ENV_PATH:-./github-notifications.env}:/run/secrets/github-notifications.env:ro

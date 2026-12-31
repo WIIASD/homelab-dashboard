@@ -7,6 +7,7 @@ import type {
   ContainerLogsResponse,
   ContainerResourceStats,
   HealthResponse,
+  HostSystemdStatusResponse,
   IssueLabel,
   IssueReadStateResponse,
   MarkAllReadResponse,
@@ -340,6 +341,12 @@ export async function fetchProxmoxGuestDetail(
   const res = await apiFetch(
     `/api/proxmox/nodes/${encodeURIComponent(node)}/${guestType}/${vmid}`,
   );
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function fetchHostSystemdStatus(): Promise<HostSystemdStatusResponse> {
+  const res = await apiFetch("/api/host/systemd");
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }

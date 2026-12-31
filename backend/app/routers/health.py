@@ -45,4 +45,7 @@ async def get_health(request: Request) -> HealthResponse:
             base_url=settings.openrouter_api_url if settings.openrouter_configured else None,
             web_url=settings.openrouter_web_url,
         ),
+        host_systemd=IntegrationStatus(
+            configured=settings.host_systemd_configured,
+        ),
     )

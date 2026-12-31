@@ -15,6 +15,7 @@ export interface HealthResponse {
   truenas: IntegrationStatus;
   watchtower?: IntegrationStatus | null;
   openrouter?: IntegrationStatus | null;
+  host_systemd?: IntegrationStatus | null;
 }
 
 export interface AuthStatusResponse {
@@ -1026,4 +1027,51 @@ export interface PullRequestDetailResponse {
   comments: IssueComment[];
   reviews: PullRequestReview[];
   review_comments: PullRequestReviewComment[];
+}
+
+export type HostSystemdUnitStatus = "healthy" | "warning" | "failed" | "inactive";
+
+export interface HostSystemdUnit {
+  name: string;
+  service_name: string;
+  scope: "user" | "system";
+  kind: "timer" | "service";
+  description: string;
+  schedule: string | null;
+  enabled_state: string;
+  active_state: string;
+  sub_state: string;
+  service_active_state: string | null;
+  service_sub_state: string | null;
+  result: string | null;
+  exit_code: number | null;
+  n_restarts: number | null;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  started_at: string | null;
+  status: HostSystemdUnitStatus;
+  last_error: string | null;
+}
+
+export interface HostSystemdSummary {
+  total: number;
+  healthy: number;
+  warning: number;
+  failed: number;
+  inactive: number;
+  timers: number;
+  services: number;
+}
+
+export interface HostSystemdStatusResponse {
+  configured: boolean;
+  hostname: string | null;
+  generated_at: string | null;
+  age_seconds: number | null;
+  stale: boolean;
+  stale_threshold_seconds: number;
+  collector_interval_seconds: number | null;
+  summary: HostSystemdSummary;
+  units: HostSystemdUnit[];
+  error: string | null;
 }
