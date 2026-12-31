@@ -22,6 +22,7 @@ from app.db import MetadataStore
 from app.routers import (
     auth,
     health,
+    host,
     issues,
     openrouter,
     portainer,
@@ -137,6 +138,7 @@ def create_app(
 
     app.include_router(auth.router, prefix="/api")
     app.include_router(health.router, prefix="/api")
+    app.include_router(host.router, prefix="/api")
     app.include_router(proxies.router, prefix="/api")
     app.include_router(issues.router, prefix="/api")
     app.include_router(pull_requests.router, prefix="/api")

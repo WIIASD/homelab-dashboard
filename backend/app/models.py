@@ -754,6 +754,7 @@ class HealthResponse(BaseModel):
     truenas: IntegrationStatus
     watchtower: IntegrationStatus | None = None
     openrouter: IntegrationStatus | None = None
+    host_systemd: IntegrationStatus | None = None
 
 
 class AuthStatusResponse(BaseModel):
@@ -1104,3 +1105,51 @@ class PullRequestDetailResponse(BaseModel):
     comments: list[IssueComment] = Field(default_factory=list)
     reviews: list[PullRequestReview] = Field(default_factory=list)
     review_comments: list[PullRequestReviewComment] = Field(default_factory=list)
+
+
+HostSystemdUnitStatus = Literal["healthy", "warning", "failed", "inactive"]
+
+
+class HostSystemdUnit(BaseModel):
+    name: str
+    service_name: str
+    scope: Literal["user", "system"] = "user"
+    kind: Literal["timer", "service"] = "service"
+    description: str = ""
+    schedule: str | None = None
+    enabled_state: str = ""
+    active_state: str = "unknown"
+    sub_state: str = ""
+    service_active_state: str | None = None
+    service_sub_state: str | None = None
+    result: str | None = None
+    exit_code: int | None = None
+    n_restarts: int | None = None
+    last_run_at: str | None = None
+    next_run_at: str | None = None
+    started_at: str | None = None
+    status: HostSystemdUnitStatus = "warning"
+    last_error: str | None = None
+
+
+class HostSystemdSummary(BaseModel):
+    total: int = 0
+    healthy: int = 0
+    warning: int = 0
+    failed: int = 0
+    inactive: int = 0
+    timers: int = 0
+    services: int = 0
+
+
+class HostSystemdStatusResponse(BaseModel):
+    configured: bool = False
+    hostname: str | None = None
+    generated_at: str | None = None
+    age_seconds: int | None = None
+    stale: bool = False
+    stale_threshold_seconds: int = 300
+    collector_interval_seconds: int | None = None
+    summary: HostSystemdSummary = Field(default_factory=HostSystemdSummary)
+    units: list[HostSystemdUnit] = Field(default_factory=list)
+    error: str | None = None

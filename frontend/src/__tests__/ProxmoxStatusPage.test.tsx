@@ -384,4 +384,150 @@ describe("ProxmoxStatusPage", () => {
     expect(screen.getByText("Proxmox API unreachable")).toBeInTheDocument();
     expect(screen.getByText("Unable to reach Proxmox")).toBeInTheDocument();
   });
+
+  it("renders Host Services & Timers section with failed unit, filters, and stale warning", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <ProxmoxStatusPage
+        nodes={sampleNodes}
+        guests={sampleGuests}
+        hostSystemd={{
+          configured: true,
+          hostname: "server1",
+          generated_at: "2026-12-31T15:35:00Z",
+          age_seconds: 20,
+          stale: false,
+          stale_threshold_seconds: 300,
+          collector_interval_seconds: 60,
+          summary: {
+            total: 2,
+            healthy: 1,
+            warning: 0,
+            failed: 1,
+            inactive: 0,
+            timers: 1,
+            services: 1,
+          },
+          units: [
+            {
+              name: "sync-job.timer",
+              service_name: "sync-job.service",
+              scope: "user",
+              kind: "timer",
+              description: "Periodic sync job",
+              schedule: "*:0/5:00",
+              enabled_state: "enabled",
+              active_state: "active",
+              sub_state: "waiting",
+              service_active_state: "failed",
+              service_sub_state: "failed",
+              result: "exit-code",
+              exit_code: 1,
+              n_restarts: 0,
+              last_run_at: "2026-12-31T15:35:00Z",
+              next_run_at: "2026-12-31T15:40:00Z",
+              started_at: "2026-12-31T15:35:00Z",
+              status: "failed",
+              last_error: "simulated job crash",
+            },
+            {
+              name: "remote-daemon.service",
+              service_name: "remote-daemon.service",
+              scope: "user",
+              kind: "service",
+              description: "Background daemon",
+              schedule: null,
+              enabled_state: "enabled",
+              active_state: "active",
+              sub_state: "running",
+              service_active_state: "active",
+              service_sub_state: "running",
+              result: "success",
+              exit_code: 0,
+              n_restarts: 0,
+              last_run_at: "2026-12-30T10:00:00Z",
+              next_run_at: null,
+              started_at: "2026-12-30T10:00:00Z",
+              status: "healthy",
+              last_error: null,
+            },
+          ],
+          error: null,
+        }}
+        webUrl="https://pve.example.local"
+        loading={false}
+        configured={true}
+        error={null}
+        cached={false}
+        fetchedAt={null}
+        autoRefresh={false}
+        refreshing={false}
+        selection={null}
+        onSelect={vi.fn()}
+        onToggleAutoRefresh={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Host Services & Timers")).toBeInTheDocument();
+    expect(screen.getByText("sync-job.timer")).toBeInTheDocument();
+    expect(screen.getByText("remote-daemon.service")).toBeInTheDocument();
+    expect(screen.getByText("*:0/5:00")).toBeInTheDocument();
+    expect(screen.getByText("simulated job crash")).toBeInTheDocument();
+    expect(screen.getByText("1 failed")).toBeInTheDocument();
+    expect(screen.getByText("Updated 20s ago")).toBeInTheDocument();
+
+    // Filter to Issues only
+    await user.click(screen.getByRole("button", { name: "Issues (1)" }));
+    expect(screen.getByText("sync-job.timer")).toBeInTheDocument();
+    expect(screen.queryByText("remote-daemon.service")).not.toBeInTheDocument();
+
+    // Filter to Services only
+    await user.click(screen.getByRole("button", { name: "Services (1)" }));
+    expect(screen.getByText("remote-daemon.service")).toBeInTheDocument();
+    expect(screen.queryByText("sync-job.timer")).not.toBeInTheDocument();
+
+    // Stale warning banner
+    rerender(
+      <ProxmoxStatusPage
+        nodes={sampleNodes}
+        guests={sampleGuests}
+        hostSystemd={{
+          configured: true,
+          hostname: "server1",
+          generated_at: "2026-12-31T15:00:00Z",
+          age_seconds: 600,
+          stale: true,
+          stale_threshold_seconds: 300,
+          collector_interval_seconds: 60,
+          summary: {
+            total: 0,
+            healthy: 0,
+            warning: 0,
+            failed: 0,
+            inactive: 0,
+            timers: 0,
+            services: 0,
+          },
+          units: [],
+          error: null,
+        }}
+        webUrl="https://pve.example.local"
+        loading={false}
+        configured={true}
+        error={null}
+        cached={false}
+        fetchedAt={null}
+        autoRefresh={false}
+        refreshing={false}
+        selection={null}
+        onSelect={vi.fn()}
+        onToggleAutoRefresh={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Host systemd snapshot is stale")).toBeInTheDocument();
+    expect(screen.getByText("Stale (10m ago)")).toBeInTheDocument();
+  });
 });

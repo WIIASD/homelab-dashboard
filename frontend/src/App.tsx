@@ -17,6 +17,7 @@ import {
   fetchAuthStatus,
   fetchContainerStatsAll,
   fetchHealth,
+  fetchHostSystemdStatus,
   fetchIssueLabels,
   fetchIssues,
   fetchOpenRouterOverview,
@@ -50,6 +51,7 @@ import type {
   ContainerResourceStats,
   ContainerSummary,
   HealthResponse,
+  HostSystemdStatusResponse,
   IssueLabel,
   OpenRouterOverviewResponse,
   PortainerContainer,
@@ -145,6 +147,9 @@ export function App() {
   const [pveCached, setPveCached] = useState(false);
   const [pveFetchedAt, setPveFetchedAt] = useState<string | null>(null);
   const [pveAutoRefresh, setPveAutoRefresh] = useState(true);
+
+  const [hostSystemd, setHostSystemd] = useState<HostSystemdStatusResponse | null>(null);
+  const [hostSystemdLoading, setHostSystemdLoading] = useState(false);
 
   const [containers, setContainers] = useState<PortainerContainer[]>([]);
   const [containerSummary, setContainerSummary] = useState<ContainerSummary>(EMPTY_SUMMARY);
@@ -317,6 +322,18 @@ export function App() {
     }
   }, []);
 
+  const loadHostSystemd = useCallback(async () => {
+    setHostSystemdLoading(true);
+    try {
+      const data = await fetchHostSystemdStatus();
+      setHostSystemd(data);
+    } catch {
+      // Leave previous snapshot in place if transient fetch fails
+    } finally {
+      setHostSystemdLoading(false);
+    }
+  }, []);
+
   const loadContainers = useCallback(async () => {
     try {
       const data = await fetchPortainerContainers();
@@ -457,6 +474,7 @@ export function App() {
         loadContainers(),
         loadWatchtower(),
         loadOpenRouter(false),
+        loadHostSystemd(),
       ];
       if (route.tab === "actions") {
         tasks.push(loadIssues());
@@ -488,6 +506,7 @@ export function App() {
     loadContainers,
     loadWatchtower,
     loadOpenRouter,
+    loadHostSystemd,
     loadProxies,
     loadSecurity,
     route.tab,
@@ -561,6 +580,7 @@ export function App() {
       void loadContainers();
       void loadWatchtower();
       void loadOpenRouter(false);
+      void loadHostSystemd();
     };
     if (!isDetailRoute) {
       bootstrap();
@@ -659,6 +679,7 @@ export function App() {
       loadTrackedRepos(true),
       loadIssues(),
       loadProxmox(true),
+      loadHostSystemd(),
       loadContainers(),
       loadStacks(),
       loadWatchtower(),
@@ -1073,6 +1094,22 @@ export function App() {
           >
             <Cpu className="h-3.5 w-3.5" />
             Server Status
+            {hostSystemd?.configured &&
+              (hostSystemd.summary.failed > 0 ? (
+                <span
+                  title={`${hostSystemd.summary.failed} failed host systemd unit(s)`}
+                  className="rounded-full bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] text-rose-300"
+                >
+                  {hostSystemd.summary.failed}!
+                </span>
+              ) : hostSystemd.stale ? (
+                <span
+                  title="Host systemd status snapshot is stale"
+                  className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-200"
+                >
+                  stale
+                </span>
+              ) : null)}
           </button>
 
           <button
@@ -1323,6 +1360,8 @@ export function App() {
           <ProxmoxStatusPage
             nodes={pveNodes}
             guests={pveGuests}
+            hostSystemd={hostSystemd}
+            hostSystemdLoading={hostSystemdLoading}
             webUrl={pveWebUrl}
             loading={pveLoading}
             configured={pveConfigured}
@@ -1336,7 +1375,7 @@ export function App() {
             onToggleAutoRefresh={() => setPveAutoRefresh((v) => !v)}
             onRefresh={async () => {
               setRefreshing(true);
-              await loadProxmox(true);
+              await Promise.all([loadProxmox(true), loadHostSystemd()]);
               setRefreshing(false);
             }}
           />

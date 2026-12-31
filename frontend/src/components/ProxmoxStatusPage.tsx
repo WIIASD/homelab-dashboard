@@ -3,7 +3,9 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
   ChevronRight,
+  Clock,
   Cpu,
   Database,
   ExternalLink,
@@ -14,10 +16,15 @@ import {
   Server,
   ShieldCheck,
   Thermometer,
+  Timer,
+  XCircle,
 } from "lucide-react";
 import { fetchProxmoxGuestDetail, fetchProxmoxNodeDetail } from "../api";
 import type {
   DiskUsage,
+  HostSystemdStatusResponse,
+  HostSystemdUnit,
+  HostSystemdUnitStatus,
   MemoryBreakdown,
   ProxmoxGuest,
   ProxmoxGuestDetailResponse,
@@ -35,6 +42,8 @@ export type ProxmoxSelection =
 interface ProxmoxStatusPageProps {
   nodes: ProxmoxNode[];
   guests: ProxmoxGuest[];
+  hostSystemd?: HostSystemdStatusResponse | null;
+  hostSystemdLoading?: boolean;
   webUrl: string | null;
   loading: boolean;
   configured: boolean;
@@ -65,6 +74,304 @@ function formatUptime(seconds: number): string {
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
+}
+
+function formatAgeSeconds(seconds: number | null): string {
+  if (seconds === null || seconds < 0) return "unknown";
+  if (seconds < 60) return `${seconds}s ago`;
+  const mins = Math.floor(seconds / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function formatRelativeIso(iso: string | null): string {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "—";
+  const diffSec = Math.round((ms - Date.now()) / 1000);
+  const absSec = Math.abs(diffSec);
+  const suffix = diffSec >= 0 ? "from now" : "ago";
+  if (absSec < 5) return diffSec >= 0 ? "now" : "just now";
+  if (absSec < 60) return diffSec >= 0 ? `in ${absSec}s` : `${absSec}s ago`;
+  const mins = Math.round(absSec / 60);
+  if (mins < 60) return diffSec >= 0 ? `in ${mins}m` : `${mins}m ${suffix}`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return diffSec >= 0 ? `in ${hrs}h` : `${hrs}h ${suffix}`;
+  const days = Math.round(hrs / 24);
+  return diffSec >= 0 ? `in ${days}d` : `${days}d ${suffix}`;
+}
+
+type SystemdFilter = "all" | "timers" | "services" | "issues";
+
+function systemdStatusStyle(status: HostSystemdUnitStatus): {
+  label: string;
+  badgeClass: string;
+  dotClass: string;
+  rowClass: string;
+  icon: JSX.Element;
+} {
+  switch (status) {
+    case "failed":
+      return {
+        label: "Failed",
+        badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-200",
+        dotClass: "bg-rose-500",
+        rowClass: "border-rose-500/35 bg-rose-950/15",
+        icon: <XCircle className="h-3 w-3 shrink-0" />,
+      };
+    case "warning":
+      return {
+        label: "Warning",
+        badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-200",
+        dotClass: "bg-amber-400",
+        rowClass: "border-amber-500/25 bg-amber-950/10",
+        icon: <AlertTriangle className="h-3 w-3 shrink-0" />,
+      };
+    case "healthy":
+      return {
+        label: "Healthy",
+        badgeClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-200",
+        dotClass: "bg-emerald-400",
+        rowClass: "border-slate-800/90 bg-slate-950/55",
+        icon: <CheckCircle2 className="h-3 w-3 shrink-0" />,
+      };
+    case "inactive":
+    default:
+      return {
+        label: "Inactive",
+        badgeClass: "border-slate-700 bg-slate-800/80 text-slate-300",
+        dotClass: "bg-slate-500",
+        rowClass: "border-slate-800/80 bg-slate-950/40",
+        icon: <Clock className="h-3 w-3 shrink-0" />,
+      };
+  }
+}
+
+function HostSystemdUnitRow({ unit }: { unit: HostSystemdUnit }) {
+  const style = systemdStatusStyle(unit.status);
+  const titleText =
+    unit.kind === "timer" && unit.service_name !== unit.name
+      ? `${unit.name} → ${unit.service_name}`
+      : unit.name;
+
+  return (
+    <div className={`space-y-2 rounded-xl border p-3.5 ${style.rowClass}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${style.dotClass}`} />
+            <span className="truncate font-mono text-xs font-semibold text-slate-100" title={titleText}>
+              {unit.name}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${style.badgeClass}`}
+            >
+              {style.icon}
+              {style.label}
+            </span>
+            <span className="rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+              {unit.scope}
+            </span>
+            <span className="rounded-md border border-slate-800 bg-slate-900/70 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-400">
+              {unit.kind}
+            </span>
+            {unit.schedule && (
+              <span className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
+                {unit.schedule}
+              </span>
+            )}
+          </div>
+          {unit.description && (
+            <p className="text-[11px] text-slate-400">{unit.description}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-400">
+          {unit.kind === "timer" ? (
+            <>
+              <span title={unit.last_run_at ? new Date(unit.last_run_at).toLocaleString() : undefined}>
+                <span className="text-slate-500">Last </span>
+                <span className="text-slate-200">{formatRelativeIso(unit.last_run_at)}</span>
+              </span>
+              <span title={unit.next_run_at ? new Date(unit.next_run_at).toLocaleString() : undefined}>
+                <span className="text-slate-500">Next </span>
+                <span className="text-slate-200">{formatRelativeIso(unit.next_run_at)}</span>
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                <span className="text-slate-500">State </span>
+                <span className="text-slate-200">
+                  {unit.active_state}
+                  {unit.sub_state ? `/${unit.sub_state}` : ""}
+                </span>
+              </span>
+              <span title={unit.started_at ? new Date(unit.started_at).toLocaleString() : undefined}>
+                <span className="text-slate-500">Started </span>
+                <span className="text-slate-200">{formatRelativeIso(unit.started_at)}</span>
+              </span>
+              {unit.n_restarts !== null && unit.n_restarts > 0 && (
+                <span className="text-amber-300">Restarts: {unit.n_restarts}</span>
+              )}
+            </>
+          )}
+          {unit.result && unit.result !== "success" && (
+            <span className="text-rose-300">
+              {unit.result}
+              {unit.exit_code !== null ? ` (exit ${unit.exit_code})` : ""}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {unit.last_error && (
+        <div
+          role="alert"
+          className="overflow-x-auto rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 font-mono text-[11px] text-rose-200"
+        >
+          {unit.last_error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HostSystemdSection({
+  data,
+  loading = false,
+}: {
+  data: HostSystemdStatusResponse;
+  loading?: boolean;
+}) {
+  const [filter, setFilter] = useState<SystemdFilter>("all");
+  const issuesCount = data.summary.failed + data.summary.warning;
+  const effectiveFilter = filter === "issues" && issuesCount === 0 ? "all" : filter;
+
+  const filteredUnits = data.units.filter((unit) => {
+    if (effectiveFilter === "timers") return unit.kind === "timer";
+    if (effectiveFilter === "services") return unit.kind === "service";
+    if (effectiveFilter === "issues") return unit.status === "failed" || unit.status === "warning";
+    return true;
+  });
+
+  const freshnessLabel = data.error
+    ? "No snapshot"
+    : data.stale
+      ? `Stale (${formatAgeSeconds(data.age_seconds)})`
+      : `Updated ${formatAgeSeconds(data.age_seconds)}`;
+
+  return (
+    <section
+      aria-label="Host Services & Timers"
+      className="space-y-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Timer className="h-4 w-4 text-indigo-300" />
+          <h3 className="text-sm font-semibold text-slate-100">Host Services &amp; Timers</h3>
+          <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+            {data.summary.total}
+          </span>
+          {data.summary.failed > 0 && (
+            <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-200">
+              {data.summary.failed} failed
+            </span>
+          )}
+          {data.summary.warning > 0 && (
+            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-200">
+              {data.summary.warning} warning
+            </span>
+          )}
+          {data.summary.healthy > 0 && (
+            <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-200">
+              {data.summary.healthy} healthy
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            title={
+              data.generated_at
+                ? `Snapshot generated ${new Date(data.generated_at).toLocaleString()} (stale after ${data.stale_threshold_seconds}s)`
+                : `Stale after ${data.stale_threshold_seconds}s`
+            }
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-medium ${
+              data.stale || data.error
+                ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                : "border-slate-700 bg-slate-950/70 text-slate-400"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                data.stale || data.error ? "bg-amber-400" : "bg-emerald-400"
+              }`}
+            />
+            {freshnessLabel}
+          </span>
+
+          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-0.5">
+            {(
+              [
+                ["all", `All (${data.summary.total})`],
+                ["timers", `Timers (${data.summary.timers})`],
+                ["services", `Services (${data.summary.services})`],
+                ...(issuesCount > 0 ? ([["issues", `Issues (${issuesCount})`]] as const) : []),
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition ${
+                  effectiveFilter === key
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {data.error ? (
+        <StatusBanner
+          tone="warning"
+          title="Host systemd snapshot unavailable"
+          message={data.error}
+        />
+      ) : data.stale ? (
+        <StatusBanner
+          tone="warning"
+          title="Host systemd snapshot is stale"
+          message={`Last updated ${formatAgeSeconds(data.age_seconds)} (threshold: ${Math.round(
+            data.stale_threshold_seconds / 60,
+          )}m). Check that homelab-systemd-status.timer is running on the host.`}
+        />
+      ) : null}
+
+      {loading && data.units.length === 0 ? (
+        <div className="h-24 animate-pulse rounded-xl border border-slate-800 bg-slate-950/40" />
+      ) : filteredUnits.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-4 py-6 text-center text-xs text-slate-400">
+          {data.units.length === 0
+            ? "No custom host systemd services or timers discovered yet."
+            : "No units match the selected filter."}
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {filteredUnits.map((unit) => (
+            <HostSystemdUnitRow key={`${unit.scope}:${unit.name}`} unit={unit} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function barColor(percent: number): string {
@@ -409,6 +716,8 @@ function TrueNasDetailSection({ truenas }: { truenas: TrueNasSummary }) {
 export function ProxmoxStatusPage({
   nodes,
   guests,
+  hostSystemd = null,
+  hostSystemdLoading = false,
   webUrl,
   loading,
   configured,
@@ -1094,6 +1403,9 @@ export function ProxmoxStatusPage({
 
       {loading ? (
         <div className="space-y-4">
+          {hostSystemd?.configured && (
+            <HostSystemdSection data={hostSystemd} loading={hostSystemdLoading} />
+          )}
           <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
           <div className="grid gap-4 md:grid-cols-2">
             <div className="h-40 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
@@ -1102,6 +1414,10 @@ export function ProxmoxStatusPage({
         </div>
       ) : (
         <>
+          {hostSystemd?.configured &&
+            (hostSystemd.summary.failed > 0 || hostSystemd.stale || Boolean(hostSystemd.error)) && (
+              <HostSystemdSection data={hostSystemd} loading={hostSystemdLoading} />
+            )}
           {nodes.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -1320,6 +1636,11 @@ export function ProxmoxStatusPage({
               </div>
             </section>
           )}
+
+          {hostSystemd?.configured &&
+            !(hostSystemd.summary.failed > 0 || hostSystemd.stale || Boolean(hostSystemd.error)) && (
+              <HostSystemdSection data={hostSystemd} loading={hostSystemdLoading} />
+            )}
         </>
       )}
     </div>

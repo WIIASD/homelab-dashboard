@@ -180,6 +180,8 @@ class Settings:
     host_proc_meminfo_path: Path | None = None
     host_disk_path: Path | None = None
     host_proxmox_vmid: int | None = None
+    host_systemd_status_path: Path | None = None
+    host_systemd_stale_seconds: int = 300
 
     watchtower_url: str | None = None
     watchtower_token: str | None = None
@@ -250,6 +252,10 @@ class Settings:
         return bool(self.openrouter_management_key)
 
     @property
+    def host_systemd_configured(self) -> bool:
+        return self.host_systemd_status_path is not None
+
+    @property
     def auth_password_configured(self) -> bool:
         return bool(self.auth_password or self.auth_password_hash)
 
@@ -300,6 +306,9 @@ class Settings:
                 "configured": self.openrouter_configured,
                 "management_configured": self.openrouter_management_configured,
                 "web_url": self.openrouter_web_url,
+            },
+            "host_systemd": {
+                "configured": self.host_systemd_configured,
             },
         }
 
@@ -422,6 +431,13 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     disk_path_raw = _first_value([environ], ("HOST_DISK_PATH",))
     host_disk_path = Path(disk_path_raw) if disk_path_raw else None
     host_proxmox_vmid = _parse_optional_int(_first_value([environ], ("HOST_PROXMOX_VMID",)))
+    systemd_status_raw = _first_value([environ], ("HOST_SYSTEMD_STATUS_PATH",))
+    host_systemd_status_path = Path(systemd_status_raw) if systemd_status_raw else None
+    host_systemd_stale_seconds = _parse_int(
+        _first_value([environ], ("HOST_SYSTEMD_STALE_SECONDS",)),
+        default=300,
+        minimum=60,
+    )
 
     watchtower_url = _strip_suffix(
         _first_value(watchtower_sources, ("WATCHTOWER_URL", "WATCHTOWER_BASE_URL")), "/v1"
@@ -524,6 +540,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         host_proc_meminfo_path=host_proc_meminfo_path,
         host_disk_path=host_disk_path,
         host_proxmox_vmid=host_proxmox_vmid,
+        host_systemd_status_path=host_systemd_status_path,
+        host_systemd_stale_seconds=host_systemd_stale_seconds,
         watchtower_url=watchtower_url,
         watchtower_token=watchtower_token,
         watchtower_verify_ssl=watchtower_verify_ssl,
